@@ -17,7 +17,7 @@ supplies the missing pieces as a KernelSU module and uses the stock Xiaomi Share
 | `kernel/wonder/` | Wonder consumer (`wonder.ko`), based on the Wonder driver in AOSP `kernel/common` | GPL-2.0 |
 | `kernel/patches/` | Patches against public sources (AOSP, MiCode, CodeLinaro), including the WLAN provider | Same as the patched files (GPL-2.0 / ISC) |
 | `third_party/injectrc` | [injectrc](https://github.com/5ec1cff/injectrc) (submodule), injects an rc script into init | See its repository |
-| `blobs/` | List and checksums of the required Xiaomi files (the files themselves are not in this repository) | — |
+| `blobs/` | List and checksums of the required proprietary files (the files themselves are not in this repository) | — |
 
 ## Usage
 
@@ -50,7 +50,7 @@ checkout at that commit can be passed to `setup.sh` as the second argument.
 ### KernelSU module (macOS or Linux; needs the Android NDK, CMake and Ninja)
 
 ```sh
-python3 tools/build.py --version 2026.12.04.13 --kmods ~/miairdrop-kernel/out-ko --blobs <Xiaomi files directory>
+python3 tools/build.py --version 2026.12.04.13 --kmods ~/miairdrop-kernel/out-ko --blobs <proprietary files directory>
 ```
 
 See [blobs/README.md](blobs/README.md) for the `--blobs` directory. Host tests only:
@@ -67,6 +67,7 @@ Signing: `lsposed/keystore.properties` (see `keystore.properties.example`), or t
 
 ## Disclaimer
 
-This project is not affiliated with Xiaomi or Apple. The code is written independently from an analysis
-of how the stock implementation behaves and contains no Xiaomi source code or binaries. The Xiaomi files
-it needs at runtime come from Xiaomi's stock firmware.
+This project is not affiliated with Xiaomi, Samsung or Apple. The code is written independently from an
+analysis of how the stock implementation behaves and contains no Xiaomi source code or binaries. The
+proprietary files it needs at runtime come from stock Xiaomi and Samsung firmware (see
+[blobs/README.md](blobs/README.md)).
