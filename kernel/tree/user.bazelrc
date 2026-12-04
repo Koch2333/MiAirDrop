@@ -1,0 +1,2 @@
+# Date-matched dataipa uses Qualcomm's externalized soc-repo selector.
+build --//build/qcom_build_extensions:qtisocrepo=true

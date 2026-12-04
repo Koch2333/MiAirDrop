@@ -1,0 +1,4 @@
+# MiShare (platform_app_36) looks up the XOS Binder, labeled default_android_service.
+allow platform_app_36 default_android_service service_manager find
+# Kernel traverses /data/adb to the module firmware directory.
+allow kernel adb_data_file dir search

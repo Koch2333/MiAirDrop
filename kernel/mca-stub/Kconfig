@@ -1,0 +1,44 @@
+# Analysis-only symbols required by popsicle's published config. Xiaomi's MCA
+# implementation and module registry are not public, so no modules are declared.
+
+config MCA_PROTOCOL_PD
+	tristate "Unpublished MCA_PROTOCOL_PD placeholder"
+
+config MCA_PROTOCOL_QC
+	tristate "Unpublished MCA_PROTOCOL_QC placeholder"
+
+config MCA_EXTERNAL_FG
+	tristate "Unpublished MCA_EXTERNAL_FG placeholder"
+
+config MCA_EXTERNAL_CP
+	tristate "Unpublished MCA_EXTERNAL_CP placeholder"
+
+config MCA_EXTERNAL_LOADSWITCH
+	tristate "Unpublished MCA_EXTERNAL_LOADSWITCH placeholder"
+
+config MCA_EXTERNAL_WIRELESS
+	tristate "Unpublished MCA_EXTERNAL_WIRELESS placeholder"
+
+config MCA_EXTERNAL_WIRELESS_SC96281
+	tristate "Unpublished MCA_EXTERNAL_WIRELESS_SC96281 placeholder"
+
+config MCA_QCOM_SUBPMIC
+	tristate "Unpublished MCA_QCOM_SUBPMIC placeholder"
+
+config MCA_QCOM_ADSP
+	tristate "Unpublished MCA_QCOM_ADSP placeholder"
+
+config MCA_QCOM_SYSFS
+	tristate "Unpublished MCA_QCOM_SYSFS placeholder"
+
+config MCA_QCOM_SMEM
+	tristate "Unpublished MCA_QCOM_SMEM placeholder"
+
+config MCA_QCOM_PANEL
+	tristate "Unpublished MCA_QCOM_PANEL placeholder"
+
+config MCA_EXTERNAL_BOOST
+	tristate "Unpublished MCA_EXTERNAL_BOOST placeholder"
+
+config MCA_CHARGER_PARTITION
+	tristate "Unpublished MCA_CHARGER_PARTITION placeholder"

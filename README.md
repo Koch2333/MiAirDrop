@@ -1,0 +1,72 @@
+# MiAirDrop
+
+Enables Xiaomi's stock "Share with Apple devices" (AirDrop) on the Xiaomi 17 Pro Max, for sending and
+receiving files with iPhone, iPad and Mac.
+
+Xiaomi's 18 series ships this feature: the Xiaomi Share app, the XOS service, and a WLAN driver and
+firmware with Wonder passthrough support. The 17 Pro Max system lacks the driver side. This project
+supplies the missing pieces as a KernelSU module and uses the stock Xiaomi Share app unchanged.
+
+## Components
+
+| Directory | Contents | License |
+| --- | --- | --- |
+| `module/` | KernelSU module scripts; `fw_select` (falls back to stock firmware if a boot with the candidate firmware fails) | GPL-3.0 |
+| `xos_bridge/` | The `IDomesticXOsComm` Binder service that Xiaomi Share talks to, backed by Xiaomi's `libxos.so` | GPL-3.0 |
+| `lsposed/` | Optional LSPosed module: keeps 5 GHz Wi-Fi connected during AirDrop and hides the "will disconnect 5 GHz" note | GPL-3.0 |
+| `kernel/wonder/` | Wonder consumer (`wonder.ko`), based on the Wonder driver in AOSP `kernel/common` | GPL-2.0 |
+| `kernel/patches/` | Patches against public sources (AOSP, MiCode, CodeLinaro), including the WLAN provider | Same as the patched files (GPL-2.0 / ISC) |
+| `third_party/injectrc` | [injectrc](https://github.com/5ec1cff/injectrc) (submodule), injects an rc script into init | See its repository |
+| `blobs/` | List and checksums of the required Xiaomi files (the files themselves are not in this repository) | — |
+
+## Usage
+
+Supported: Xiaomi 17 Pro Max (popsicle), HyperOS OS4.0.8.0, kernel 6.12.69, KernelSU.
+
+1. Download `MiAirDrop-<version>.zip` from Releases, install it in KernelSU and reboot.
+2. Optional: install the LSPosed module APK, enable it and select "Xiaomi Share" (`com.miui.mishare.connectivity`).
+   Without it you get the stock behaviour: 5 GHz Wi-Fi is disconnected during AirDrop.
+
+The module does not load on a different kernel version. If the WLAN driver fails to load, the stock
+driver is reloaded and the module disables itself. If a boot with the candidate firmware fails, the
+next boot uses the stock firmware.
+
+## Building
+
+```sh
+git clone --recursive <this repository>
+```
+
+### Kernel modules (Linux x86_64)
+
+```sh
+kernel/setup.sh ~/miairdrop-kernel    # fetch kernel/superproject and each component, apply patches (tens of GB)
+kernel/build.sh ~/miairdrop-kernel    # writes ~/miairdrop-kernel/out-ko/{wonder,qca_cld3_peach_v2}.ko
+```
+
+`kernel/sources.conf` lists every component's repository and commit. An existing `kernel/superproject`
+checkout at that commit can be passed to `setup.sh` as the second argument.
+
+### KernelSU module (macOS or Linux; needs the Android NDK, CMake and Ninja)
+
+```sh
+python3 tools/build.py --version 2026.12.04.13 --kmods ~/miairdrop-kernel/out-ko --blobs <Xiaomi files directory>
+```
+
+See [blobs/README.md](blobs/README.md) for the `--blobs` directory. Host tests only:
+`python3 tools/build.py --test-only`.
+
+### LSPosed module
+
+```sh
+cd lsposed && ./gradlew :app:assembleRelease
+```
+
+Signing: `lsposed/keystore.properties` (see `keystore.properties.example`), or the environment variables
+`SIGNING_KEY`, `KEYSTORE_PASSWORD`, `ALIAS` and `KEY_PASSWORD`. Without either, the APK is unsigned.
+
+## Disclaimer
+
+This project is not affiliated with Xiaomi or Apple. The code is written independently from an analysis
+of how the stock implementation behaves and contains no Xiaomi source code or binaries. The Xiaomi files
+it needs at runtime come from Xiaomi's stock firmware.

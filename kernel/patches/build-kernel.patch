@@ -1,0 +1,98 @@
+diff --git a/kleaf/impl/abi_symvers_import.bzl b/kleaf/impl/abi_symvers_import.bzl
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b1cf7244189ed8210e481d119b17072753eba9e
+--- /dev/null
++++ b/kleaf/impl/abi_symvers_import.bzl
+@@ -0,0 +1,72 @@
++# Copyright (C) 2026 The Android Open Source Project
++#
++# Licensed under the Apache License, Version 2.0 (the "License");
++# you may not use this file except in compliance with the License.
++# You may obtain a copy of the License at
++#
++#      http://www.apache.org/licenses/LICENSE-2.0
++#
++# Unless required by applicable law or agreed to in writing, software
++# distributed under the License is distributed on an "AS IS" BASIS,
++# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++# See the License for the specific language governing permissions and
++# limitations under the License.
++
++"""Kleaf dependency that imports a provider ABI without packaging a module."""
++
++load(
++    ":common_providers.bzl",
++    "KernelModuleInfo",
++    "KernelModuleSetupInfo",
++    "ModuleSymversFileInfo",
++    "ModuleSymversInfo",
++)
++
++visibility("//build/kernel/kleaf/...")
++
++def _abi_symvers_import_impl(ctx):
++    restore_path = ctx.attr.restore_path
++    setup = """
++        # Restore an ABI-only Module.symvers import. This target deliberately
++        # contributes no module file to staging or installation.
++        mkdir -p $(dirname ${{COMMON_OUT_DIR}}/{restore_path})
++        cp -aL {symvers} ${{COMMON_OUT_DIR}}/{restore_path}
++    """.format(
++        restore_path = restore_path,
++        symvers = ctx.file.symvers.path,
++    )
++
++    return [
++        DefaultInfo(files = depset([ctx.file.symvers])),
++        KernelModuleSetupInfo(
++            inputs = depset([ctx.file.symvers]),
++            setup = setup,
++        ),
++        KernelModuleInfo(
++            kernel_build_infos = None,
++            modules_staging_dws_depset = depset(),
++            kernel_uapi_headers_dws_depset = depset(),
++            files = depset(),
++            packages = depset(),
++            label = ctx.label,
++            modules_order = depset(order = "postorder"),
++        ),
++        ModuleSymversInfo(
++            restore_paths = depset([restore_path]),
++        ),
++        ModuleSymversFileInfo(
++            module_symvers = depset([ctx.file.symvers]),
++        ),
++    ]
++
++abi_symvers_import = rule(
++    implementation = _abi_symvers_import_impl,
++    attrs = {
++        "restore_path": attr.string(mandatory = True),
++        "symvers": attr.label(
++            allow_single_file = True,
++            mandatory = True,
++        ),
++    },
++    doc = "Imports exact symbol CRCs for an already-provided stock module.",
++)
+diff --git a/kleaf/kernel.bzl b/kleaf/kernel.bzl
+index 8cb2ff90c929ef68a3ef47fd202e3d780df7bf1e..a49fa272229710561c2774590df2eacb3d52f2bc 100644
+--- a/kleaf/kernel.bzl
++++ b/kleaf/kernel.bzl
+@@ -32,6 +32,7 @@ load(
+ load("//build/kernel/kleaf/impl:abi/extracted_symbols.bzl", _extract_symbols = "extracted_symbols")
+ load("//build/kernel/kleaf/impl:abi/kernel_abi.bzl", _kernel_abi = "kernel_abi")
+ load("//build/kernel/kleaf/impl:abi/kernel_abi_dist.bzl", _kernel_abi_dist = "kernel_abi_dist", _kernel_abi_wrapped_dist = "kernel_abi_wrapped_dist")
++load("//build/kernel/kleaf/impl:abi_symvers_import.bzl", _abi_symvers_import = "abi_symvers_import")
+ load("//build/kernel/kleaf/impl:android_filegroup.bzl", _android_filegroup = "android_filegroup")
+ load("//build/kernel/kleaf/impl:checkpatch.bzl", _checkpatch = "checkpatch")
+ load("//build/kernel/kleaf/impl:ddk/ddk_config.bzl", _ddk_config = "ddk_config")
+@@ -70,6 +71,7 @@ load("//build/kernel/kleaf/impl:modinfo_summary.bzl", _modinfo_summary_report =
+ load("//build/kernel/kleaf/impl/testing:kernel_unit_test.bzl", _kunit_test = "kunit_test")
+ 
+ # Re-exports. This is the list of public rules and macros.
++abi_symvers_import = _abi_symvers_import
+ android_filegroup = _android_filegroup
+ checkpatch = _checkpatch
+ ddk_config = _ddk_config

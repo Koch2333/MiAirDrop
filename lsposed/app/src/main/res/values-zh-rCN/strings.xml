@@ -1,0 +1,3 @@
+<resources>
+    <string name="module_description">互传 AirDrop 时保留 5GHz Wi-Fi，并隐藏断开提示（需 MiAirDrop 驱动允许 MCC）</string>
+</resources>

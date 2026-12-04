@@ -1,0 +1,22 @@
+load("//build/kernel/kleaf:kernel.bzl", "ddk_headers", "ddk_module")
+
+package(default_visibility = ["//visibility:public"])
+
+ddk_headers(
+    name = "local_headers",
+    hdrs = glob(["*.h"]),
+    includes = ["."],
+)
+
+ddk_module(
+    name = "canoe_perf_wonder_xiaomi",
+    srcs = glob(["*.c"], exclude = ["debugfs.c", "mac80211_txs.c"]),
+    conditional_srcs = {"CONFIG_DEBUG_FS": {True: ["debugfs.c"]}},
+    kernel_build = "//soc-repo:canoe_perf_base_kernel",
+    out = "wonder.ko",
+    deps = [
+        ":local_headers",
+        "//soc-repo:canoe_perf/net/mac80211/mac80211",
+        "//soc-repo:canoe_perf/net/wireless/cfg80211",
+    ],
+)

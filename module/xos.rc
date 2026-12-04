@@ -1,0 +1,9 @@
+# Injected into init by controller.sh (injectrc) and started once the Wonder
+# stack is up. init restarts it if it exits. Not lazy: servicemanager only
+# starts VINTF-declared instances on demand.
+service miairdrop_xos /data/adb/modules/miairdrop_peach_fw/bin/xos_bridge --serve /data/adb/modules/miairdrop_peach_fw/lib64/libxos.so
+    setenv LD_LIBRARY_PATH /data/adb/modules/miairdrop_peach_fw/lib64
+    user root
+    group root inet vpn
+    seclabel u:r:ksu:s0
+    stdio_to_kmsg

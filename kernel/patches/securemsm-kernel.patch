@@ -1,0 +1,12 @@
+diff --git a/securemsm_kernel.bzl b/securemsm_kernel.bzl
+index 6cec09d81ceb4553d9f2638e14149c2da4b92a60..aadb52c4f0933ad8d4bedd51733735cd15c2e2a6 100644
+--- a/securemsm_kernel.bzl
++++ b/securemsm_kernel.bzl
+@@ -75,6 +75,7 @@ def define_target_variant_modules(target, variant, modules, extra_options = [],
+             "//soc-repo:{}/drivers/soc/qcom/mem_buf/mem_buf".format(kernel_build_variant),
+             "//soc-repo:{}/drivers/soc/qcom/mem_buf/mem_buf_dev".format(kernel_build_variant),
+             "//soc-repo:{}/drivers/firmware/qcom/qcom-scm".format(kernel_build_variant),
++            "//soc-repo:{}/drivers/firmware/qcom/si_core/mem_object".format(kernel_build_variant),
+             "//soc-repo:{}/drivers/firmware/qcom/si_core/si_core_module".format(kernel_build_variant),
+             "//soc-repo:{}/drivers/iommu/qcom_iommu_util".format(kernel_build_variant),
+             "//soc-repo:{}/drivers/virt/gunyah/gh_msgq".format(kernel_build_variant),

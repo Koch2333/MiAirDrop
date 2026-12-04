@@ -1,0 +1,18 @@
+.DS_Store
+__pycache__/
+*.pyc
+/out/
+/blobs/*
+!/blobs/README.md
+!/blobs/SHA256SUMS
+*.ko
+*.zip
+
+# LSPosed module
+lsposed/.gradle/
+lsposed/**/build/
+lsposed/local.properties
+lsposed/keystore.properties
+lsposed/keystore/
+*.jks
+*.keystore

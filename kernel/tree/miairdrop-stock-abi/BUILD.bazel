@@ -1,0 +1,5 @@
+load("//build/kernel/kleaf:kernel.bzl", "abi_symvers_import")
+package(default_visibility=["//visibility:public"])
+abi_symvers_import(name="ipam", restore_path="miairdrop-stock-abi/ipam.symvers", symvers="ipam.symvers")
+abi_symvers_import(name="cnss2", restore_path="miairdrop-stock-abi/cnss2.symvers", symvers="cnss2.symvers")
+abi_symvers_import(name="cfg80211", restore_path="miairdrop-stock-abi/cfg80211.symvers", symvers="cfg80211.symvers")
