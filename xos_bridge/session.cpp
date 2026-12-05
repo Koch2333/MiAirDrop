@@ -2,8 +2,8 @@
 #include <cerrno>
 
 namespace miairdrop {
-// Like Xiaomi DomesticXOsComm: start/stop forward to libxos and report its
-// result; a failure leaves the session idle so the next request can retry.
+// Like Xiaomi DomesticXOsComm: start/stop forward to the AWDL backend and report
+// its result; a failure leaves the session idle so the next request can retry.
 Result Session::start(uint64_t owner, int channel)
 {
     std::lock_guard<std::mutex> guard(mutex_);

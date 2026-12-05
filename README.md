@@ -12,7 +12,8 @@ supplies the missing pieces as a KernelSU module and uses the stock Xiaomi Share
 | Directory | Contents | License |
 | --- | --- | --- |
 | `module/` | KernelSU module scripts; `fw_select` (falls back to stock firmware if a boot with the candidate firmware fails) | GPL-3.0 |
-| `xos_bridge/` | The `IDomesticXOsComm` Binder service that Xiaomi Share talks to, backed by Xiaomi's `libxos.so` | GPL-3.0 |
+| `xos_bridge/` | The `IDomesticXOsComm` Binder service that Xiaomi Share talks to | GPL-3.0 |
+| `xos_engine/` | AWDL engine linked into `xos_bridge`: [OWL](https://github.com/seemoo-lab/owl) ported to the Wonder driver, with AWDL service discovery bridged to mDNS; bundles libev and the radiotap library (see `xos_engine/UPSTREAM.md`) | GPL-3.0 (bundled: BSD-2-Clause / ISC) |
 | `lsposed/` | Optional LSPosed module: keeps 5 GHz Wi-Fi connected during AirDrop and hides the "will disconnect 5 GHz" note | GPL-3.0 |
 | `kernel/wonder/` | Wonder consumer (`wonder.ko`), based on the Wonder driver in AOSP `kernel/common` | GPL-2.0 |
 | `kernel/patches/` | Patches against public sources (AOSP, MiCode, CodeLinaro), including the WLAN provider | Same as the patched files (GPL-2.0 / ISC) |
@@ -69,5 +70,5 @@ Signing: `lsposed/keystore.properties` (see `keystore.properties.example`), or t
 
 This project is not affiliated with Xiaomi, Samsung or Apple. The code is written independently from an
 analysis of how the stock implementation behaves and contains no Xiaomi source code or binaries. The
-proprietary files it needs at runtime come from stock Xiaomi and Samsung firmware (see
-[blobs/README.md](blobs/README.md)).
+only proprietary files it needs at runtime are WLAN firmware files from stock Xiaomi and Samsung firmware
+(see [blobs/README.md](blobs/README.md)).

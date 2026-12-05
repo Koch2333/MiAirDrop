@@ -24,6 +24,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / 'module'
 XOS = ROOT / 'xos_bridge'
+ENGINE = ROOT / 'xos_engine'
 INJECTRC = ROOT / 'third_party/injectrc'
 OUT = ROOT / 'out'
 API = 'android35'
@@ -31,6 +32,17 @@ SCRIPTS = ['config.sh', 'customize.sh', 'post-fs-data.sh', 'service.sh', 'contro
 KMODS = ['wonder.ko', 'qca_cld3_peach_v2.ko']
 XOS_SOURCES = ['session.cpp', 'backend_android.cpp', 'wonder_netlink.cpp', 'wonder_codec.cpp',
                'binder_service.cpp']
+ENGINE_SOURCES = (sorted((ENGINE / 'owl').glob('*.c')) + [ENGINE / 'radiotap/radiotap.c', ENGINE / 'libev/ev.c'] +
+                  sorted((ENGINE / 'android').glob('*.c')))
+ENGINE_FLAGS = ['-O2', '-Wall', '-fstack-protector-strong', f'-ffile-prefix-map={ENGINE}/=',
+                f'-I{ENGINE}/owl', f'-I{ENGINE}/radiotap', f'-I{ENGINE}/libev', f'-I{ENGINE}/android',
+                f'-I{ROOT}/kernel/wonder',
+                # libev built standalone: epoll + eventfd, no signal/child watchers
+                '-DEV_STANDALONE=1', '-DEV_USE_EPOLL=1', '-DEV_USE_POLL=1', '-DEV_USE_SELECT=0',
+                '-DEV_USE_INOTIFY=0', '-DEV_USE_SIGNALFD=0', '-DEV_USE_EVENTFD=1', '-DEV_USE_MONOTONIC=1',
+                '-DEV_USE_CLOCK_SYSCALL=0', '-DEV_USE_NANOSLEEP=1', '-DEV_USE_LINUXAIO=0',
+                '-DEV_USE_IOURING=0', '-DEV_USE_TIMERFD=0', '-DHAVE_CLOCK_GETTIME=1',
+                '-Wno-comment', '-Wno-extern-initializer', '-Wno-unused-value', '-Wno-address-of-packed-member']
 XOS_TESTS = {
     'test_session': ['session.cpp', 'test_session.cpp'],
     'test_wonder_codec': ['wonder_codec.cpp', 'test_wonder_codec.cpp'],
@@ -83,10 +95,19 @@ def build_fw_select(bin_dir, out):
     run([bin_dir / 'llvm-strip', '--strip-all', out])
 
 
-def build_xos_bridge(bin_dir, out):
+def build_xos_bridge(bin_dir, work, out):
+    """xos_bridge with the AWDL engine (xos_engine/) linked in."""
+    objects = []
+    obj_dir = work / 'xos_engine'
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    for source in ENGINE_SOURCES:
+        obj = obj_dir / f'{source.parent.name}_{source.stem}.o'
+        run([bin_dir / 'clang', f'--target=aarch64-linux-{API}', *ENGINE_FLAGS, '-c', source, '-o', obj])
+        objects.append(obj)
     run([bin_dir / 'clang++', f'--target=aarch64-linux-{API}', '-std=c++17', '-O2', '-Wall', '-Wextra',
          '-Werror', '-fstack-protector-strong', '-static-libstdc++', '-Wl,-z,relro,-z,now',
-         f'-I{XOS}/include', *[XOS / s for s in XOS_SOURCES], '-lbinder_ndk', '-ldl', '-o', out])
+         f'-I{XOS}/include', f'-I{ENGINE}/android', *[XOS / s for s in XOS_SOURCES], *objects,
+         '-lbinder_ndk', '-llog', '-ldl', '-o', out])
     run([bin_dir / 'llvm-strip', '--strip-all', out])
 
 
@@ -157,7 +178,7 @@ def main():
     bins = work / 'bin'
     bins.mkdir(parents=True, exist_ok=True)
     build_fw_select(bin_dir, bins / 'fw_select')
-    build_xos_bridge(bin_dir, bins / 'xos_bridge')
+    build_xos_bridge(bin_dir, work, bins / 'xos_bridge')
     build_injectrc(ndk, bin_dir, work, bins / 'injectrc')
 
     files = blobs(args.blobs)

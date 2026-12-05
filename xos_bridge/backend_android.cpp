@@ -1,5 +1,6 @@
 #include "xos_backend.h"
 #include "wonder_wire.h"
+#include "engine.h"
 #include <cerrno>
 #include <chrono>
 #include <dlfcn.h>
@@ -19,6 +20,14 @@ Result XiaomiBackend::load(const char *path)
     if (library_)
         return start_ && stop_ && status_ ? Result{0, "library already loaded"} :
                                            Result{ENOSYS, "required XOS exports were not resolved"};
+    if (!std::strcmp(path, "builtin")) {
+        // Open-source AWDL engine (native/xos_engine) linked into xos_bridge.
+        library_ = reinterpret_cast<void *>(&xos_engine_start);
+        start_ = xos_engine_start;
+        stop_ = xos_engine_stop;
+        status_ = xos_engine_status;
+        return {0, "built-in AWDL engine"};
+    }
     library_ = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!library_) {
         const char *error = dlerror();
@@ -98,8 +107,8 @@ int XiaomiBackend::stop()
 
 void XiaomiBackend::release_leftovers()
 {
-    // libxos creates wonder0 in io_state_init but deletes it only in
-    // awdl_free, which a failed domestic_xos_start never reaches.
+    // A stock XOS library (--serve PATH) deletes wonder0 only after a
+    // successful start; the built-in engine cleans up on failure itself.
     if (status() == "STOPPED" && if_nametoindex("wonder0")) {
         Result removed = delete_wonder_interface("wonder0");
         std::fprintf(stderr, "removed leftover wonder0: %s\n", removed.message.c_str());

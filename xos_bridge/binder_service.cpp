@@ -236,7 +236,7 @@ static int wire_selftest(Session &session)
 int main(int argc, char **argv)
 {
     if (argc < 2) {
-        std::cerr << "usage: xos_bridge --probe LIBRARY | --wire-selftest | --serve LIBRARY | --runtime-test LIBRARY CHANNEL\n";
+        std::cerr << "usage: xos_bridge --probe LIBRARY | --wire-selftest | --serve builtin|LIBRARY | --runtime-test LIBRARY CHANNEL\n";
         return 2;
     }
     XiaomiBackend backend;

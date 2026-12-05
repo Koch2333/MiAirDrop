@@ -17,8 +17,8 @@ public:
     virtual int start(int channel) = 0;
     virtual bool wait_ready(int timeout_ms) = 0;
     virtual int stop() = 0;
-    // Remove what a failed native start leaves behind (libxos awdl_free only
-    // runs after a successful start).
+    // Remove what a failed native start leaves behind (a stock XOS library
+    // cleans up only after a successful start).
     virtual void release_leftovers() {}
     virtual std::string status() = 0;
 };
