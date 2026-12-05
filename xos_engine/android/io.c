@@ -10,6 +10,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -102,6 +103,22 @@ static int open_wlan(struct io_state *state) {
 	return fd;
 }
 
+/* The host interface's IPv6 link-local address comes from this session's
+ * random MAC, so duplicate address detection only delays it: while the
+ * address is tentative (1-2 s) the kernel drops peers' first connections. */
+static void disable_dad(const char *dev) {
+	static const char *const knobs[] = {"accept_dad", "dad_transmits"};
+	char path[96];
+	for (unsigned i = 0; i < sizeof(knobs) / sizeof(knobs[0]); i++) {
+		snprintf(path, sizeof(path), "/proc/sys/net/ipv6/conf/%s/%s", dev, knobs[i]);
+		int fd = open(path, O_WRONLY | O_CLOEXEC);
+		if (fd < 0 || write(fd, "0", 1) != 1)
+			log_warn("tun: cannot set %s (%s)", path, strerror(errno));
+		if (fd >= 0)
+			close(fd);
+	}
+}
+
 static int open_tun(char *dev, const struct ether_addr *self) {
 	int one = 1, err, s;
 	int fd = open("/dev/net/tun", O_RDWR | O_CLOEXEC);
@@ -119,6 +136,7 @@ static int open_tun(char *dev, const struct ether_addr *self) {
 		return err;
 	}
 	strcpy(dev, ifr.ifr_name);
+	disable_dad(dev);
 
 	s = socket(AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, 0);
 	ifr.ifr_hwaddr.sa_family = 1; /* ARPHRD_ETHER */

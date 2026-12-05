@@ -43,6 +43,10 @@ int awdl_init_election_params_v2_tlv(uint8_t *buf, const struct awdl_state *);
 
 int awdl_init_service_params_tlv(uint8_t *buf, const struct awdl_state *);
 
+/* MiAirDrop: when set, writes the Service Parameters TLV value and returns its
+ * length (the platform's service bloom filter and update indicator). */
+extern int (*awdl_service_params_value)(uint8_t *value);
+
 int awdl_init_ht_capabilities_tlv(uint8_t *buf, const struct awdl_state *);
 
 int awdl_init_data_path_state_tlv(uint8_t *buf, const struct awdl_state *);

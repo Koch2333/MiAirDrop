@@ -35,8 +35,8 @@ android {
         applicationId = "io.github.wxxsfxyzm.miairdrop.coex"
         minSdk = 35
         targetSdk = 37
-        versionCode = 2026120413
-        versionName = "1.0.0"
+        versionCode = 2026120502
+        versionName = "1.1.0"
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {

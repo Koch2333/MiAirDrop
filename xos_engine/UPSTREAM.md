@@ -15,3 +15,4 @@ Each change is marked with a `MiAirDrop:` comment.
 | File | Change | Why |
 | --- | --- | --- |
 | `rx.c` (`awdl_rx_action`) | Trailing bytes after the last TLV are logged instead of rejecting the frame | The Wonder driver delivers frames with an FCS that radiotap does not flag; Xiaomi's library accepts them the same way |
+| `tx.c`, `tx.h` (`awdl_init_service_params_tlv`) | The Service Parameters TLV value can come from the platform (`awdl_service_params_value`) | macOS only takes a peer's Service Response records for services set in this TLV's bloom filter, with a new update indicator on each change; OWL always sends zeros |

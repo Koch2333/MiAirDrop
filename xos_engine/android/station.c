@@ -12,6 +12,7 @@
 
 #include <stdbool.h>
 #include <string.h>
+#include <time.h>
 
 #include "log.h"
 #include "peers.h"
@@ -45,6 +46,7 @@ struct station {
 
 static struct station stations[MAX_STATIONS];
 static int ifindex;
+static struct timespec first_announced; /* zero until a peer is announced */
 
 static struct station *lookup(const struct ether_addr *addr, bool create) {
 	struct station *free_slot = NULL;
@@ -119,12 +121,24 @@ static void maybe_announce(struct station *s, const char *why) {
 		return;
 	s->active = true;
 	s->sent_cap = s->info.cap;
+	if (!first_announced.tv_sec && !first_announced.tv_nsec)
+		clock_gettime(CLOCK_MONOTONIC, &first_announced);
 	log_info("SET_STATION_INFO %s: action=%u peer=%s aid=%u cap=0x%x", why, action,
 	         ether_ntoa(&s->info.addr), s->info.aid, s->info.cap);
 }
 
+bool station_settled(long delay_ms) {
+	struct timespec now;
+	if (!first_announced.tv_sec && !first_announced.tv_nsec)
+		return false;
+	clock_gettime(CLOCK_MONOTONIC, &now);
+	return (now.tv_sec - first_announced.tv_sec) * 1000 +
+	               (now.tv_nsec - first_announced.tv_nsec) / 1000000 >= delay_ms;
+}
+
 void station_reset(int wlan_ifindex) {
 	memset(stations, 0, sizeof(stations));
+	memset(&first_announced, 0, sizeof(first_announced));
 	ifindex = wlan_ifindex;
 }
 

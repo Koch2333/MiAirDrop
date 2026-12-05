@@ -1,3 +1,3 @@
 <resources>
-    <string name="module_description">互传 AirDrop 时保留 5GHz Wi-Fi，并隐藏断开提示（需 MiAirDrop 驱动允许 MCC）</string>
+    <string name="module_description">像 Apple 设备一样接收 AirDrop：小米互传设为所有人可见（10 分钟）时即可接收，不再需要停留在接收页；互传 AirDrop 时保留 5GHz Wi-Fi（需 MiAirDrop 驱动允许 MCC）</string>
 </resources>

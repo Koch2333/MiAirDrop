@@ -67,6 +67,16 @@ void awdl_send_unicast(struct ev_loop *loop, ev_timer *timer, int revents);
 
 void awdl_send_multicast(struct ev_loop *loop, ev_timer *timer, int revents);
 
+extern bool core_tlv_dump;
+/* Peers can be reached: one is set up in the firmware (or it is long enough
+ * since the start to assume so). */
+bool core_awdl_ready(void);
+extern bool core_pkt_log;
+void core_pkt_log_reset(void);
+
+/* mDNS goodbye for our AirDrop records to every peer (before stopping). */
+void awdl_send_goodbyes(struct ev_loop *loop, struct daemon_state *state);
+
 int awdl_send_data(const struct buf *buf, const struct io_state *io_state,
                    struct awdl_state *awdl_state, struct ieee80211_state *ieee80211_state);
 

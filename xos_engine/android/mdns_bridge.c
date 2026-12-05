@@ -8,14 +8,19 @@
  * fixed dictionary of common suffixes. Behaviour follows the stock library:
  * only AirDrop records are kept; every action frame from a peer with cached
  * records replays them (TTL 120); an empty Service Response sends a goodbye
- * (TTL 0) and clears the cache.
+ * (TTL 0) and clears the cache. Our own records go out the same way, with
+ * the AirDrop bits and a new update indicator in the Service Parameters TLV,
+ * which is what makes macOS take them; withdrawing clears the bits.
  */
 #include "mdns_bridge.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
+#include "core.h"
 #include "log.h"
 #include "netutils.h"
 
@@ -32,9 +37,10 @@
 #define DNS_SRV 33
 #define DNS_CLASS_IN_FLUSH 0x8001
 
-/* AWDL name compression dictionary, indexed by (pointer - 0xC000). */
+/* AWDL name compression dictionary, indexed by (pointer - 0xC000). Index 0
+ * is the record's own name (Apple devices end PTR targets with it). */
 static const char *const dictionary[] = {
-	"_airplay._tcp.local", "_airplay._tcp.local", "_airplay._udp.local", "_airplay",
+	NULL, "_airplay._tcp.local", "_airplay._udp.local", "_airplay",
 	"_raop._tcp.local", "_raop._udp.local", "_raop",
 	"_airdrop._tcp.local", "_airdrop._udp.local", "_airdrop",
 	"_tcp.local", "_udp.local", "local", "ip6.arpa", "ip4.arpa",
@@ -88,8 +94,9 @@ static void clear_records(struct records *r) {
 	r->addr = addr;
 }
 
-/* Decodes an AWDL-compressed name at @off; returns bytes consumed or -1. */
-static int decode_name(const uint8_t *data, int len, int off, char *out) {
+/* Decodes an AWDL-compressed name at @off (@owner: the record name, for
+ * 0xC000); returns bytes consumed or -1. */
+static int decode_name(const uint8_t *data, int len, int off, char *out, const char *owner) {
 	int pos = off, used = 0;
 	out[0] = '\0';
 	while (pos < len) {
@@ -102,7 +109,10 @@ static int decode_name(const uint8_t *data, int len, int off, char *out) {
 				log_debug("mdns bridge: unknown name reference 0x%04x", index + 0xc000);
 				return -1;
 			}
-			int n = snprintf(out + used, NAME_MAX_LEN - used, "%s%s", used ? "." : "", dictionary[index]);
+			const char *suffix = index ? dictionary[index] : owner;
+			if (!suffix)
+				return -1;
+			int n = snprintf(out + used, NAME_MAX_LEN - used, "%s%s", used ? "." : "", suffix);
 			if (n < 0 || used + n >= NAME_MAX_LEN)
 				return -1;
 			return pos + 2 - off;
@@ -146,7 +156,7 @@ void bridge_service_response(struct awdl_peer *peer, const struct buf *val) {
 		log_debug("mdns bridge: bad name length %d (tlv %d)", name_len, len);
 		return;
 	}
-	int n = decode_name(data, len, 2, name);
+	int n = decode_name(data, len, 2, name, NULL);
 	if (n < 0 || 2 + n + 5 > len) {
 		log_debug("mdns bridge: undecodable name (tlv %d: %02x %02x %02x %02x %02x %02x)", len,
 		          data[2], data[3], data[4], data[5], len > 6 ? data[6] : 0, len > 7 ? data[7] : 0);
@@ -170,7 +180,7 @@ void bridge_service_response(struct awdl_peer *peer, const struct buf *val) {
 			strncpy(r->ptr_name, name, NAME_MAX_LEN - 1);
 			r->ptr_count = 0;
 			while (off < data_len && r->ptr_count < MAX_PTR) {
-				int m = decode_name(rdata, data_len, off, r->ptr_target[r->ptr_count]);
+				int m = decode_name(rdata, data_len, off, r->ptr_target[r->ptr_count], name);
 				if (m <= 0)
 					break;
 				r->ptr_count++;
@@ -185,7 +195,7 @@ void bridge_service_response(struct awdl_peer *peer, const struct buf *val) {
 			r->weight = rdata[2] << 8 | rdata[3];
 			r->port = rdata[4] << 8 | rdata[5];
 			strncpy(r->srv_name, name, NAME_MAX_LEN - 1);
-			if (decode_name(rdata, data_len, 6, r->srv_target) <= 0)
+			if (decode_name(rdata, data_len, 6, r->srv_target, name) <= 0)
 				strncpy(r->srv_target, name, NAME_MAX_LEN - 1);
 			r->has_srv = true;
 			/* The target host is reached at the peer's AWDL link-local address. */
@@ -406,6 +416,8 @@ static const struct {
 
 static struct {
 	bool has_txt, has_srv, has_ptr;
+	bool advertised; /* records went out in a TLV; withdraw them when they go */
+	uint16_t sui;    /* service update indicator, bumped on every change */
 	char txt_name[NAME_MAX_LEN];
 	uint8_t txt[TXT_MAX];
 	uint16_t txt_len;
@@ -492,11 +504,66 @@ int bridge_append_tlvs(uint8_t *out, int room) {
 		used += put_service_tlv(out + used, room - used, own.srv_name, DNS_SRV, data, 6 + (n > 0 ? n : 0));
 	}
 	if (own.has_ptr) {
-		int n = encode_compressed(own.ptr_target, data, sizeof(data));
+		/* As Apple devices: the instance label, then 0xC000 for the record name. */
+		int plen = strlen(own.ptr_target), olen = strlen(own.ptr_name), n = -1;
+		if (plen > olen + 1 && own.ptr_target[plen - olen - 1] == '.' &&
+		    !strcmp(own.ptr_target + plen - olen, own.ptr_name) && plen - olen - 1 <= 63) {
+			n = plen - olen - 1;
+			data[0] = n;
+			memcpy(data + 1, own.ptr_target, n);
+			data[n + 1] = 0xc0;
+			data[n + 2] = 0x00;
+			n += 3;
+		} else {
+			n = encode_compressed(own.ptr_target, data, sizeof(data));
+		}
 		if (n > 0)
 			used += put_service_tlv(out + used, room - used, own.ptr_name, DNS_PTR, data, n);
 	}
+	if (used)
+		own.advertised = true;
 	return used;
+}
+
+/* Bloom filter bits (i * 8 + j) of the AirDrop service type in the Service
+ * Parameters TLV, as iPhones advertise _airdrop._tcp. */
+#define AIRDROP_BLOOM_A 158
+#define AIRDROP_BLOOM_B 226
+
+int bridge_service_params(uint8_t *out) {
+	/* 3 unknown bytes, le16 SUI, le32 mask of non-zero filter bytes, those
+	 * bytes in mask order. */
+	/* Only a complete set: macOS builds its discovery result from the first
+	 * records it takes and AirDrop needs the TXT record before it connects. */
+	bool airdrop = own.has_ptr && own.has_srv && own.has_txt && core_awdl_ready();
+	static bool advertised_airdrop;
+	if (airdrop != advertised_airdrop) {
+		advertised_airdrop = airdrop;
+		own.sui++;
+	}
+	uint32_t mask = airdrop ? 1u << (AIRDROP_BLOOM_A / 8) | 1u << (AIRDROP_BLOOM_B / 8) : 0;
+	int n = 0;
+	out[n++] = 0;
+	out[n++] = 0;
+	out[n++] = 0;
+	out[n++] = own.sui & 0xff;
+	out[n++] = own.sui >> 8;
+	out[n++] = mask & 0xff;
+	out[n++] = mask >> 8 & 0xff;
+	out[n++] = mask >> 16 & 0xff;
+	out[n++] = mask >> 24;
+	if (airdrop) {
+		out[n++] = 1u << (AIRDROP_BLOOM_A % 8);
+		out[n++] = 1u << (AIRDROP_BLOOM_B % 8);
+	}
+	return n;
+}
+
+bool bridge_withdraw(void) {
+	if (own.has_txt || own.has_srv || own.has_ptr)
+		own.sui++;
+	own.has_txt = own.has_srv = own.has_ptr = false;
+	return own.advertised;
 }
 
 /* Standard DNS name with compression pointers; returns the next offset or -1. */
@@ -527,6 +594,62 @@ static int dns_name(const uint8_t *msg, int len, int off, char *out) {
 	return -1;
 }
 
+/* Our TXT value outlives a session (and, in TXT_CACHE_FILE, a reboot): it does
+ * not depend on the instance name, and a probe (which carries no TXT) can then
+ * publish a complete set at once. */
+#define TXT_CACHE_FILE "/data/adb/miairdrop/xos_txt"
+static struct {
+	uint8_t txt[TXT_MAX];
+	uint16_t len;
+	bool valid, loaded;
+} txt_cache;
+
+static void txt_cache_load(void) {
+	if (txt_cache.loaded)
+		return;
+	txt_cache.loaded = true;
+	FILE *f = fopen(TXT_CACHE_FILE, "rb");
+	if (!f)
+		return;
+	size_t n = fread(txt_cache.txt, 1, sizeof(txt_cache.txt), f);
+	fclose(f);
+	if (n > 0) {
+		txt_cache.len = n;
+		txt_cache.valid = true;
+	}
+}
+
+static void txt_cache_store(const uint8_t *txt, int len) {
+	if (txt_cache.valid && txt_cache.len == len && !memcmp(txt_cache.txt, txt, len))
+		return;
+	memcpy(txt_cache.txt, txt, len);
+	txt_cache.len = len;
+	txt_cache.valid = true;
+	mkdir("/data/adb/miairdrop", 0700);
+	FILE *f = fopen(TXT_CACHE_FILE ".tmp", "wb");
+	if (!f)
+		return;
+	bool ok = fwrite(txt, 1, len, f) == (size_t) len;
+	ok = fclose(f) == 0 && ok;
+	if (ok)
+		rename(TXT_CACHE_FILE ".tmp", TXT_CACHE_FILE);
+}
+
+/* Hash of what peers see of our records (not the indicator itself). */
+static uint32_t own_hash(void) {
+	uint32_t h = 2166136261u;
+	const uint8_t *b = (const uint8_t *) &own;
+	size_t skip = offsetof(__typeof__(own), sui), end = sizeof(own);
+	for (size_t i = 0; i < end; i++) {
+		if (i >= skip && i < skip + sizeof(own.sui))
+			continue;
+		if (i == offsetof(__typeof__(own), advertised))
+			continue;
+		h = (h ^ b[i]) * 16777619u;
+	}
+	return h;
+}
+
 void bridge_host_packet(const uint8_t *frame, int len) {
 	/* Ethernet + IPv6 + UDP to port 5353 */
 	if (len < 14 + 40 + 8 + 12 || frame[12] != 0x86 || frame[13] != 0xdd || frame[14 + 6] != 17)
@@ -536,10 +659,15 @@ void bridge_host_packet(const uint8_t *frame, int len) {
 		return;
 	const uint8_t *msg = udp + 8;
 	int mlen = len - (14 + 40 + 8);
-	if (!(msg[2] & 0x80)) /* responses only */
-		return;
+	/* Responses (announcements), and probes: a probe's authority section
+	 * already holds the SRV and TXT records about a second before they are
+	 * announced. A query's answers are known answers about other devices. */
+	bool probe = !(msg[2] & 0x80);
 	int qd = msg[4] << 8 | msg[5];
-	int rr = (msg[6] << 8 | msg[7]) + (msg[8] << 8 | msg[9]) + (msg[10] << 8 | msg[11]);
+	int an = msg[6] << 8 | msg[7], ns = msg[8] << 8 | msg[9], ar = msg[10] << 8 | msg[11];
+	if (probe && !ns)
+		return;
+	int rr = probe ? ns : an + ns + ar;
 	int off = 12;
 	char name[NAME_MAX_LEN];
 	for (int i = 0; i < qd && off >= 0; i++) {
@@ -547,7 +675,14 @@ void bridge_host_packet(const uint8_t *frame, int len) {
 		if (off >= 0)
 			off += 4;
 	}
+	for (int i = 0; probe && i < an && off >= 0 && off + 10 <= mlen; i++) {
+		off = dns_name(msg, mlen, off, name);
+		if (off < 0 || off + 10 > mlen)
+			return;
+		off += 10 + (msg[off + 8] << 8 | msg[off + 9]);
+	}
 	bool changed = false;
+	uint32_t before = own_hash();
 	for (int i = 0; i < rr && off >= 0 && off < mlen; i++) {
 		off = dns_name(msg, mlen, off, name);
 		if (off < 0 || off + 10 > mlen)
@@ -577,8 +712,28 @@ void bridge_host_packet(const uint8_t *frame, int len) {
 				own.weight = msg[rd + 2] << 8 | msg[rd + 3];
 				own.port = msg[rd + 4] << 8 | msg[rd + 5];
 				dns_name(msg, mlen, rd + 6, own.srv_target);
+				/* macOS matches the host to its AWDL datapath case-sensitively,
+				 * against a lowercased name. */
+				for (char *c = own.srv_target; *c; c++)
+					if (*c >= 'A' && *c <= 'Z')
+						*c += 'a' - 'A';
 				strncpy(own.srv_name, name, NAME_MAX_LEN - 1);
 				own.has_srv = true;
+				const char *type = strchr(name, '.');
+				if (probe && type) {
+					/* Probes carry no PTR: it follows from the instance name. */
+					strncpy(own.ptr_name, type + 1, NAME_MAX_LEN - 1);
+					strncpy(own.ptr_target, name, NAME_MAX_LEN - 1);
+					own.has_ptr = true;
+					txt_cache_load();
+					if (!own.has_txt && txt_cache.valid) {
+						memcpy(own.txt, txt_cache.txt, txt_cache.len);
+						own.txt_len = txt_cache.len;
+						memset(own.txt_name, 0, sizeof(own.txt_name));
+						strncpy(own.txt_name, name, NAME_MAX_LEN - 1);
+						own.has_txt = true;
+					}
+				}
 			}
 			changed = true;
 		} else if (type == DNS_TXT && rdlen <= TXT_MAX) {
@@ -587,17 +742,108 @@ void bridge_host_packet(const uint8_t *frame, int len) {
 			} else {
 				memcpy(own.txt, msg + rd, rdlen);
 				own.txt_len = rdlen;
+				memset(own.txt_name, 0, sizeof(own.txt_name));
 				strncpy(own.txt_name, name, NAME_MAX_LEN - 1);
 				own.has_txt = true;
+				txt_cache_store(msg + rd, rdlen);
 			}
 			changed = true;
 		}
 	}
+	if (changed) {
+		uint32_t now = own_hash();
+		if (now == before)
+			return;
+		own.sui++;
+	}
 	if (changed)
-		log_info("mdns bridge: own AirDrop records ptr=%d srv=%d (port %u) txt=%d", own.has_ptr,
-		         own.has_srv, own.port, own.has_txt);
+		log_info("mdns bridge: own AirDrop records ptr=%d srv=%d (port %u) txt=%d%s", own.has_ptr,
+		         own.has_srv, own.port, own.has_txt,
+		         !own.has_ptr && !own.has_srv && !own.has_txt && own.advertised ? ", withdrawing" : "");
 }
 
 static void own_reset(void) {
+	uint16_t sui = own.sui;
 	memset(&own, 0, sizeof(own));
+	/* A new session continues the indicator, so peers see a change. */
+	own.sui = sui + 1;
+}
+
+int bridge_own_goodbye(uint8_t *out, int room, const struct ether_addr *self,
+                       const struct ether_addr *peer) {
+	static const uint8_t mcast_mac[6] = {0x33, 0x33, 0x00, 0x00, 0x00, 0xfb};
+	struct in6_addr src, dst = {{{0xff, 0x02, [15] = 0xfb}}};
+	struct packet p = {.len = 0};
+	bool aaaa = own.has_srv && own.srv_target[0];
+	int answers = own.has_txt + own.has_srv + own.has_ptr + aaaa;
+	if (!answers)
+		return 0;
+	rfc4291_addr(self, &src);
+	if (peer)
+		rfc4291_addr(peer, &dst);
+	put(&p, peer ? (const void *) peer : mcast_mac, 6);
+	put(&p, self, 6);
+	put16(&p, 0x86dd);
+	int ip = p.len;
+	put32(&p, 0x60000000);
+	put16(&p, 0);
+	uint8_t nh_hop[2] = {17, 255};
+	put(&p, nh_hop, 2);
+	put(&p, &src, 16);
+	put(&p, &dst, 16);
+	int udp = p.len;
+	put16(&p, 5353);
+	put16(&p, 5353);
+	put16(&p, 0);
+	put16(&p, 0);
+	put16(&p, 0);
+	put16(&p, 0x8400);
+	put16(&p, 0);
+	put16(&p, answers);
+	put16(&p, 0);
+	put16(&p, 0);
+	int at;
+	if (own.has_ptr) {
+		/* Shared record: no cache-flush bit. */
+		put_name(&p, own.ptr_name);
+		put16(&p, DNS_PTR);
+		put16(&p, 1);
+		put32(&p, 0);
+		at = p.len;
+		put16(&p, 0);
+		put_name(&p, own.ptr_target);
+		end_rr(&p, at);
+	}
+	if (own.has_srv) {
+		at = put_rr(&p, own.srv_name, DNS_SRV, 0);
+		put16(&p, own.priority);
+		put16(&p, own.weight);
+		put16(&p, own.port);
+		put_name(&p, own.srv_target);
+		end_rr(&p, at);
+	}
+	if (own.has_txt) {
+		at = put_rr(&p, own.txt_name, DNS_TXT, 0);
+		put(&p, own.txt, own.txt_len);
+		end_rr(&p, at);
+	}
+	if (aaaa) {
+		/* The host name stays across sessions but this address does not (the
+		 * driver picks a new MAC each session): peers must not reuse it. */
+		at = put_rr(&p, own.srv_target, DNS_AAAA, 0);
+		put(&p, &src, 16);
+		end_rr(&p, at);
+	}
+	if (p.overflow || p.len > room)
+		return 0;
+	int udp_len = p.len - udp;
+	p.buf[ip + 4] = udp_len >> 8;
+	p.buf[ip + 5] = udp_len & 0xff;
+	p.buf[udp + 4] = udp_len >> 8;
+	p.buf[udp + 5] = udp_len & 0xff;
+	uint16_t sum = udp6_checksum(&src, &dst, p.buf + udp, udp_len);
+	p.buf[udp + 6] = sum >> 8;
+	p.buf[udp + 7] = sum & 0xff;
+	memcpy(out, p.buf, p.len);
+	return p.len;
 }

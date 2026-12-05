@@ -205,8 +205,18 @@ int awdl_init_election_params_v2_tlv(uint8_t *buf, const struct awdl_state *stat
 	return sizeof(struct awdl_election_params_v2_tlv);
 }
 
+/* MiAirDrop: the value comes from the platform when it advertises services. */
+int (*awdl_service_params_value)(uint8_t *value);
+
 int awdl_init_service_params_tlv(uint8_t *buf, const struct awdl_state *state __attribute__((unused))) {
 	struct awdl_service_params_tlv *tlv = (struct awdl_service_params_tlv *) buf;
+
+	if (awdl_service_params_value) {
+		int len = awdl_service_params_value(buf + sizeof(struct tl));
+		tlv->type = AWDL_SERVICE_PARAMETERS_TLV;
+		tlv->length = htole16(len);
+		return sizeof(struct tl) + len;
+	}
 
 	tlv->type = AWDL_SERVICE_PARAMETERS_TLV;
 	tlv->length = htole16(sizeof(struct awdl_service_params_tlv) - sizeof(struct tl));

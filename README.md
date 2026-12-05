@@ -14,7 +14,7 @@ supplies the missing pieces as a KernelSU module and uses the stock Xiaomi Share
 | `module/` | KernelSU module scripts; `fw_select` (falls back to stock firmware if a boot with the candidate firmware fails) | GPL-3.0 |
 | `xos_bridge/` | The `IDomesticXOsComm` Binder service that Xiaomi Share talks to | GPL-3.0 |
 | `xos_engine/` | AWDL engine linked into `xos_bridge`: [OWL](https://github.com/seemoo-lab/owl) ported to the Wonder driver, with AWDL service discovery bridged to mDNS; bundles libev and the radiotap library (see `xos_engine/UPSTREAM.md`) | GPL-3.0 (bundled: BSD-2-Clause / ISC) |
-| `lsposed/` | Optional LSPosed module: keeps 5 GHz Wi-Fi connected during AirDrop and hides the "will disconnect 5 GHz" note | GPL-3.0 |
+| `lsposed/` | Optional LSPosed module: AirDrop receiving follows Xiaomi Share's "discoverable by everyone" switch (10 minutes) instead of the receive page, and 5 GHz Wi-Fi stays connected during AirDrop | GPL-3.0 |
 | `kernel/wonder/` | Wonder consumer (`wonder.ko`), based on the Wonder driver in AOSP `kernel/common` | GPL-2.0 |
 | `kernel/patches/` | Patches against public sources (AOSP, MiCode, CodeLinaro), including the WLAN provider | Same as the patched files (GPL-2.0 / ISC) |
 | `third_party/injectrc` | [injectrc](https://github.com/5ec1cff/injectrc) (submodule), injects an rc script into init | See its repository |
@@ -25,8 +25,11 @@ supplies the missing pieces as a KernelSU module and uses the stock Xiaomi Share
 Supported: Xiaomi 17 Pro Max (popsicle), HyperOS OS4.0.8.0, kernel 6.12.69, KernelSU.
 
 1. Download `MiAirDrop-<version>.zip` from Releases, install it in KernelSU and reboot.
-2. Optional: install the LSPosed module APK, enable it and select "Xiaomi Share" (`com.miui.mishare.connectivity`).
-   Without it you get the stock behaviour: 5 GHz Wi-Fi is disconnected during AirDrop.
+2. Optional (recommended): install the LSPosed module APK, enable it and select "Xiaomi Share"
+   (`com.miui.mishare.connectivity`). Then set Xiaomi Share to be discoverable by everyone (Settings or the Control
+   Center tile) to receive from Apple devices; Xiaomi Share turns it off after 10 minutes. Without the module you get
+   the stock behaviour: receiving only while the "Share with Apple devices" page is open, and 5 GHz Wi-Fi is
+   disconnected during AirDrop.
 
 The module does not load on a different kernel version. If the WLAN driver fails to load, the stock
 driver is reloaded and the module disables itself. If a boot with the candidate firmware fails, the
@@ -51,7 +54,7 @@ checkout at that commit can be passed to `setup.sh` as the second argument.
 ### KernelSU module (macOS or Linux; needs the Android NDK, CMake and Ninja)
 
 ```sh
-python3 tools/build.py --version 2026.12.04.13 --kmods ~/miairdrop-kernel/out-ko --blobs <proprietary files directory>
+python3 tools/build.py --version 2026.12.05.2 --kmods ~/miairdrop-kernel/out-ko --blobs <proprietary files directory>
 ```
 
 See [blobs/README.md](blobs/README.md) for the `--blobs` directory. Host tests only:

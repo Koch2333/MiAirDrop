@@ -18,6 +18,9 @@
  */
 
 #include "core.h"
+
+#include <stdlib.h>
+#include <arpa/inet.h>
 #include "netutils.h"
 
 #include "log.h"
@@ -56,6 +59,30 @@ void wlan_device_ready(struct ev_loop *loop, ev_io *handle, int revents) {
 	}
 }
 
+/* Research aid (debug.miairdrop.xos_pktlog=1): TCP packets in both
+ * directions, the first 80 of a session. */
+bool core_pkt_log;
+static int pkt_logged;
+
+static void log_pkt(const char *dir, const uint8_t *eth, int len) {
+	if (!core_pkt_log || pkt_logged >= 80 || len < 14 + 40 + 20)
+		return;
+	if (eth[12] != 0x86 || eth[13] != 0xdd || eth[14 + 6] != 6)
+		return;
+	const uint8_t *ip = eth + 14, *tcp = ip + 40;
+	char src[INET6_ADDRSTRLEN], dst[INET6_ADDRSTRLEN];
+	inet_ntop(AF_INET6, ip + 8, src, sizeof(src));
+	inet_ntop(AF_INET6, ip + 24, dst, sizeof(dst));
+	pkt_logged++;
+	log_info("pkt %s %02x:%02x:%02x:%02x:%02x:%02x %s:%u -> %s:%u flags=0x%02x", dir,
+	         eth[0], eth[1], eth[2], eth[3], eth[4], eth[5], src, tcp[0] << 8 | tcp[1], dst,
+	         tcp[2] << 8 | tcp[3], tcp[13]);
+}
+
+void core_pkt_log_reset(void) {
+	pkt_logged = 0;
+}
+
 static int poll_host_device(struct daemon_state *state) {
 	struct buf *buf = NULL;
 	int result = 0;
@@ -75,6 +102,7 @@ static int poll_host_device(struct daemon_state *state) {
 				circular_buf_put(state->tx_queue_multicast, buf);
 				result |= POLL_NEW_MULTICAST;
 			} else { /* unicast */
+				log_pkt("tx", buf_data(buf), buf_len(buf));
 				state->next = buf;
 				result |= POLL_NEW_UNICAST;
 			}
@@ -108,6 +136,7 @@ void awdl_receive_frame(struct daemon_state *state, const uint8_t *buf, int len)
 	result = awdl_rx(frame, &data, &state->awdl_state);
 	if (result == RX_OK) {
 		for (struct buf **data_start = &data_arr[0]; data_start < data; data_start++) {
+			log_pkt("rx", buf_data(*data_start), buf_len(*data_start));
 			host_send(&state->io, buf_data(*data_start), buf_len(*data_start));
 			buf_free(*data_start);
 		}
@@ -207,7 +236,7 @@ void awdl_send_unicast(struct ev_loop *loop, ev_timer *timer, int revents) {
 			buf_free(state->next);
 			state->next = NULL;
 		} else if (awdl_peer_get(awdl_state->peers.peers, &dst, &peer) < 0) {
-			log_debug("Drop frame to non-peer %s", ether_ntoa(&dst));
+			log_info("Drop frame to non-peer %s", ether_ntoa(&dst));
 			buf_free(state->next);
 			state->next = NULL;
 		} else {
@@ -267,6 +296,102 @@ void awdl_send_multicast(struct ev_loop *loop, ev_timer *timer, int revents) {
 	}
 }
 
+#define MAX_GOODBYES 8
+#define GOODBYE_ROUNDS 2
+#define GOODBYE_GAP_US 600000 /* peers listen on our channel only part of the time */
+static struct {
+	uint8_t *frame;      /* Ethernet frame, malloc'd */
+	int len;
+	int left;            /* sends still to do */
+	uint64_t not_before; /* next send, clock_time_us */
+} goodbyes[MAX_GOODBYES];
+static ev_timer goodbye_timer;
+
+/* Sends each unicast goodbye GOODBYE_ROUNDS times, whenever its peer is
+ * available and GOODBYE_GAP_US after the previous send. */
+static void send_goodbyes(struct ev_loop *loop, ev_timer *timer, int revents) {
+	(void) revents;
+	struct daemon_state *state = timer->data;
+	uint64_t now = clock_time_us();
+	double next = -1;
+	for (int i = 0; i < MAX_GOODBYES; i++) {
+		struct awdl_peer *peer = NULL;
+		struct ether_addr dst;
+		double in;
+		if (!goodbyes[i].frame)
+			continue;
+		memcpy(&dst, goodbyes[i].frame, ETHER_ADDR_LEN);
+		if (awdl_peer_get(state->awdl_state.peers.peers, &dst, &peer) < 0) {
+			goodbyes[i].left = 0;
+		} else if (now < goodbyes[i].not_before) {
+			in = usec_to_sec(goodbyes[i].not_before - now);
+			if (next < 0 || in < next)
+				next = in;
+			continue;
+		} else if ((in = awdl_can_send_unicast_in(&state->awdl_state, peer, now,
+		                                          AWDL_UNICAST_GUARD_TU)) == 0) {
+			struct buf *copy = buf_new_owned(goodbyes[i].len);
+			memcpy((uint8_t *) buf_data(copy), goodbyes[i].frame, goodbyes[i].len);
+			awdl_send_data(copy, &state->io, &state->awdl_state, &state->ieee80211_state);
+			buf_free(copy);
+			goodbyes[i].left--;
+			goodbyes[i].not_before = now + GOODBYE_GAP_US;
+		} else {
+			if (in < 0)
+				in = -in + usec_to_sec(ieee80211_tu_to_usec(AWDL_UNICAST_GUARD_TU));
+			if (next < 0 || in < next)
+				next = in;
+			continue;
+		}
+		if (goodbyes[i].left <= 0) {
+			free(goodbyes[i].frame);
+			goodbyes[i].frame = NULL;
+		} else {
+			in = usec_to_sec(GOODBYE_GAP_US);
+			if (next < 0 || in < next)
+				next = in;
+		}
+	}
+	if (next >= 0) {
+		ev_timer_set(timer, next, 0);
+		ev_timer_start(loop, timer);
+	}
+}
+
+void awdl_send_goodbyes(struct ev_loop *loop, struct daemon_state *state) {
+	uint8_t frame[1500];
+	struct awdl_peer *peer;
+	int n = 0, len;
+	awdl_peers_it_t it = awdl_peers_it_new(state->awdl_state.peers.peers);
+	while (n < MAX_GOODBYES && awdl_peers_it_next(it, &peer) == PEERS_OK) {
+		len = bridge_own_goodbye(frame, sizeof(frame), &state->awdl_state.self_address, &peer->addr);
+		if (len <= 0)
+			break;
+		goodbyes[n].frame = malloc(len);
+		if (!goodbyes[n].frame)
+			break;
+		memcpy(goodbyes[n].frame, frame, len);
+		goodbyes[n].len = len;
+		goodbyes[n].left = GOODBYE_ROUNDS;
+		goodbyes[n].not_before = 0;
+		n++;
+	}
+	awdl_peers_it_free(it);
+	/* Multicast as well, twice: AWDL multicast is not acknowledged. */
+	len = bridge_own_goodbye(frame, sizeof(frame), &state->awdl_state.self_address, NULL);
+	for (int i = 0; len > 0 && i < 2 && !circular_buf_full(state->tx_queue_multicast); i++) {
+		struct buf *copy = buf_new_owned(len);
+		memcpy((uint8_t *) buf_data(copy), frame, len);
+		circular_buf_put(state->tx_queue_multicast, copy);
+	}
+	if (len > 0)
+		awdl_send_multicast(loop, &state->ev_state.tx_mcast_timer, 0);
+	log_info("mdns bridge: goodbye to %d peers", n);
+	goodbye_timer.data = state;
+	ev_timer_init(&goodbye_timer, send_goodbyes, 0, 0);
+	send_goodbyes(loop, &goodbye_timer, 0);
+}
+
 void awdl_switch_channel(struct ev_loop *loop, ev_timer *timer, int revents) {
 	(void) revents;
 	uint64_t now, next_aw;
@@ -300,8 +425,59 @@ void awdl_switch_channel(struct ev_loop *loop, ev_timer *timer, int revents) {
 
 /* Xiaomi additions on top of OWL's TLV handling: firmware stations and the
  * AWDL service discovery to mDNS bridge. */
+/* Research aid (setprop debug.miairdrop.xos_tlvdump 1 before a start): logs
+ * each distinct TLV a peer sends once, as hex. */
+bool core_tlv_dump;
+
+static void dump_tlv(const struct awdl_peer *peer, uint8_t type, const struct buf *val) {
+	static struct {
+		uint8_t addr[6];
+		uint8_t type;
+		uint32_t hash;
+	} seen[256];
+	static int next;
+	const uint8_t *data = buf_data(val);
+	int len = buf_len(val);
+	uint32_t hash = 2166136261u;
+	for (int i = 0; i < len; i++)
+		hash = (hash ^ data[i]) * 16777619u;
+	for (int i = 0; i < 256; i++)
+		if (seen[i].type == type && seen[i].hash == hash && !memcmp(seen[i].addr, &peer->addr, 6))
+			return;
+	memcpy(seen[next].addr, &peer->addr, 6);
+	seen[next].type = type;
+	seen[next].hash = hash;
+	next = (next + 1) % 256;
+	char hex[2 * 96 + 1];
+	for (int off = 0; off < len || off == 0; off += 96) {
+		int n = len - off < 96 ? len - off : 96;
+		for (int i = 0; i < n; i++)
+			snprintf(hex + 2 * i, 3, "%02x", data[off + i]);
+		hex[2 * (n > 0 ? n : 0)] = '\0';
+		log_info("tlv %s type=%u len=%d off=%d %s", ether_ntoa(&peer->addr), type, len, off, hex);
+		if (n <= 0)
+			break;
+	}
+}
+
+/* Peers can only be reached by unicast once the firmware has set them up
+ * (station.c); advertising before that makes their first connection attempt
+ * fail and wait for a TCP retransmit. */
+#define READY_STATION_MS 400
+#define READY_FALLBACK_US 1500000
+static bool ready_armed;
+static uint64_t ready_since_start;
+
+bool core_awdl_ready(void) {
+	if (!ready_armed)
+		return false;
+	return station_settled(READY_STATION_MS) || clock_time_us() - ready_since_start >= READY_FALLBACK_US;
+}
+
 static void engine_tlv_cb(struct awdl_peer *peer, uint8_t type, const struct buf *val,
                           struct awdl_state *state, void *arg) {
+	if (core_tlv_dump)
+		dump_tlv(peer, type, val);
 	station_tlv_cb(peer, type, val, state, arg);
 	bridge_frame_from(&peer->addr);
 	if (type == 2) /* AWDL_SERVICE_RESPONSE_TLV */
@@ -373,6 +549,9 @@ int awdl_init(struct daemon_state *state, const char *wlan, const char *host, st
 	station_reset(state->io.wlan_ifindex);
 	bridge_reset();
 	state->awdl_state.tlv_cb = engine_tlv_cb;
+	awdl_service_params_value = bridge_service_params;
+	ready_armed = true;
+	ready_since_start = clock_time_us();
 	state->awdl_state.tlv_cb_data = state;
 	ieee80211_init_state(&state->ieee80211_state);
 
@@ -397,6 +576,11 @@ void awdl_stop_schedule(struct ev_loop *loop, struct daemon_state *state) {
 	ev_io_stop(loop, &ev->read_wlan);
 	ev_io_stop(loop, &ev->read_host);
 	ev_timer_stop(loop, &ev->psf_timer);
+	ev_timer_stop(loop, &goodbye_timer);
+	for (int i = 0; i < MAX_GOODBYES; i++) {
+		free(goodbyes[i].frame);
+		goodbyes[i].frame = NULL;
+	}
 	ev_timer_stop(loop, &ev->mif_timer);
 	ev_timer_stop(loop, &ev->tx_timer);
 	ev_timer_stop(loop, &ev->tx_mcast_timer);

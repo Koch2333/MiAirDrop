@@ -1,3 +1,3 @@
 <resources>
-    <string name="module_description">Keeps 5 GHz Wi-Fi connected during Xiaomi Share AirDrop and hides the disconnect note (needs the MiAirDrop driver with MCC allowed)</string>
+    <string name="module_description">AirDrop receiving like on Apple devices: on while Xiaomi Share is visible to everyone (10 minutes), instead of only while the receive page is open. Keeps 5 GHz Wi-Fi connected during AirDrop (needs the MiAirDrop driver with MCC allowed)</string>
 </resources>

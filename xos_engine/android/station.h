@@ -6,6 +6,7 @@
 #ifndef XOS_STATION_H
 #define XOS_STATION_H
 
+#include <stdbool.h>
 #include <netinet/ether.h>
 #include <stdint.h>
 
@@ -19,5 +20,8 @@ void station_tlv_cb(struct awdl_peer *peer, uint8_t type, const struct buf *val,
 void station_peer_removed(const struct ether_addr *addr);
 /* Sends DEL for every peer still known to the firmware. */
 void station_clear(void);
+/* A peer has been announced to the firmware for @delay_ms: the driver sets
+ * peers up asynchronously and drops frames to a peer that is not set up yet. */
+bool station_settled(long delay_ms);
 
 #endif

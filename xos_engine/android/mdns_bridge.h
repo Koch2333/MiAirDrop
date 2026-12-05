@@ -12,6 +12,7 @@
 #define XOS_MDNS_BRIDGE_H
 
 #include <netinet/ether.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "io.h"
@@ -30,5 +31,14 @@ void bridge_peer_removed(const struct ether_addr *addr);
 void bridge_host_packet(const uint8_t *frame, int len);
 /* Appends our records as Service Response TLVs; returns bytes written. */
 int bridge_append_tlvs(uint8_t *out, int room);
+/* mDNS goodbye (TTL 0) for our AirDrop records as an Ethernet frame from
+ * @self, unicast to @peer's link-local address or multicast if @peer is NULL;
+ * returns its length, 0 if there are no records. */
+int bridge_own_goodbye(uint8_t *out, int room, const struct ether_addr *self,
+                       const struct ether_addr *peer);
+/* Service Parameters TLV value (11 bytes at most); returns its length. */
+int bridge_service_params(uint8_t *out);
+/* Drops our records; true if peers saw them and must see the withdrawal. */
+bool bridge_withdraw(void);
 
 #endif
