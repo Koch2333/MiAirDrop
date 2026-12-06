@@ -234,10 +234,10 @@ int awdl_init_service_params_tlv(uint8_t *buf, const struct awdl_state *state __
 }
 
 /* MiAirDrop: HT capabilities as iPhones advertise them (two streams, MCS 0-15,
- * 40 MHz, SGI, LDPC) instead of OWL's single stream. Transfer speed did not
- * change measurably with it. */
+ * 40 MHz, SGI, LDPC) instead of OWL's single stream, but with the 3839-byte
+ * maximum A-MSDU: a received MPDU must fit one WLAN RX buffer (see below). */
 int awdl_init_ht_capabilities_tlv(uint8_t *buf, const struct awdl_state *state __attribute__((unused))) {
-	static const uint8_t value[] = {0x00, 0x00, 0x6f, 0x88, 0x1b, 0xff, 0xff, 0x00, 0x00, 0x00,
+	static const uint8_t value[] = {0x00, 0x00, 0x6f, 0x80, 0x1b, 0xff, 0xff, 0x00, 0x00, 0x00,
 	                                0x00, 0x00, 0x00, 0x00, 0x00, 0x96, 0x00, 0x01, 0x00, 0x00};
 	struct tl *tlv = (struct tl *) buf;
 	tlv->type = AWDL_ENHANCED_DATA_RATE_CAPABILITIES_TLV;
@@ -248,9 +248,13 @@ int awdl_init_ht_capabilities_tlv(uint8_t *buf, const struct awdl_state *state _
 
 /* MiAirDrop: IEEE 802.11 container TLV with a VHT Capabilities element, as
  * iPhones send it (two streams, MCS 0-9, 80 MHz, LDPC, SGI, A-MPDU exponent 7;
- * the 160 MHz bits are left out since the AWDL channel is 80 MHz wide). */
+ * the 160 MHz bits are left out since the AWDL channel is 80 MHz wide), with
+ * Max MPDU 3895 instead of 11454. The WLAN driver receives an MPDU larger than
+ * one RX buffer in pieces it delivers without the start of the frame; with
+ * this limit a peer's A-MSDU holds at most two 1480-byte subframes (MTU 1450)
+ * and fits a 4096-byte buffer (dp_rx_buffer_size in the module's WLAN INI). */
 int awdl_init_vht_capabilities_tlv(uint8_t *buf, const struct awdl_state *state __attribute__((unused))) {
-	static const uint8_t value[] = {0xbf, 0x0c, 0x32, 0xf0, 0xb1, 0x13, 0xfa, 0xff, 0x00, 0x00,
+	static const uint8_t value[] = {0xbf, 0x0c, 0x30, 0xf0, 0xb1, 0x13, 0xfa, 0xff, 0x00, 0x00,
 	                                0xfa, 0xff, 0x00, 0x20};
 	struct tl *tlv = (struct tl *) buf;
 	tlv->type = AWDL_IEEE80211_CNTNR_TLV;

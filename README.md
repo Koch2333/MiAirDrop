@@ -37,6 +37,9 @@ Requirements:
    the stock behaviour: receiving only while the "Share with Apple devices" page is open, and 5 GHz Wi-Fi is
    disconnected during AirDrop.
 
+Speed tip: a Mac that keeps scanning for Wi-Fi networks leaves the AirDrop channel for seconds at a time. Close
+the Wi-Fi pane in System Settings (it rescans every ~16 s while open) before large transfers.
+
 The module does not load on a different kernel version. If the WLAN driver fails to load, the stock
 driver is reloaded and the module disables itself. If a boot with the candidate firmware fails, the
 next boot uses the stock firmware.

@@ -108,6 +108,41 @@ saved_hal=$(getprop init.svc.vendor.wifi_hal_legacy)
 saved_wpa=$(getprop init.svc.wpa_supplicant)
 log "saved wifi_on=$saved_wifi scan=$saved_scan hal=$saved_hal wpa=$saved_wpa"
 
+# --- WLAN INI: one RX buffer per AWDL MPDU ---
+# The provider driver reads wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini through
+# the firmware loader, which looks in FIRMWARE_DIR first. Our copy is the
+# phone's own INI with dp_rx_buffer_size=4096: with 2048-byte buffers an A-MSDU
+# from a Mac spans several buffers and arrives without its start. The engine
+# tells peers Max MPDU 3895, so every MPDU fits one buffer. Rebuilt every boot
+# so it follows system updates; without it the stock INI applies.
+INI_REL=wlan/qca_cld/peach_v2/WCNSS_qcom_cfg.ini
+make_ini() {
+    src=/vendor/firmware/$INI_REL
+    dst=$FIRMWARE_DIR/$INI_REL
+    rm -f "$dst" "$dst.tmp"
+    [ -r "$src" ] || return 1
+    mkdir -p "${dst%/*}" || return 1
+    added=0
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in
+        dp_rx_buffer_size=*) continue ;;
+        END) [ "$added" = 1 ] || { echo 'dp_rx_buffer_size=4096'; added=1; } ;;
+        esac
+        printf '%s\n' "$line"
+    done <"$src" >"$dst.tmp" || return 1
+    [ "$added" = 1 ] || echo 'dp_rx_buffer_size=4096' >>"$dst.tmp"
+    chmod 0755 "$FIRMWARE_DIR/wlan" "$FIRMWARE_DIR/wlan/qca_cld" "${dst%/*}"
+    chmod 0644 "$dst.tmp"
+    chcon -R u:object_r:firmware_file:s0 "$FIRMWARE_DIR/wlan" &&
+        mv -f "$dst.tmp" "$dst"
+}
+if make_ini; then
+    log "INI: $INI_REL with dp_rx_buffer_size=4096"
+else
+    rm -f "$FIRMWARE_DIR/$INI_REL" "$FIRMWARE_DIR/$INI_REL.tmp"
+    log "INI: stock $INI_REL not readable, using it unchanged"
+fi
+
 # --- Swap stock WLAN for the provider build ---
 status 'Switching to the Wonder WLAN driver…'
 quiesced=1
