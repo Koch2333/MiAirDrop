@@ -171,6 +171,49 @@ static uint16_t csum_add(uint32_t sum, const uint8_t *p, int len) {
 	return sum;
 }
 
+/* Next expected TCP sequence number per received flow (Ethernet frames as
+ * delivered to the host), to place a first segment exactly. */
+#define TCP_FLOWS 8
+static struct tcp_flow {
+	bool used;
+	uint8_t key[16 + 4]; /* source address, source and destination port */
+	uint32_t next;
+} tcp_flows[TCP_FLOWS];
+static unsigned tcp_flow_victim;
+bool core_no_rebuild; /* research: debug.miairdrop.xos_norebuild=1 */
+
+static struct tcp_flow *tcp_flow(const uint8_t *ip6, const uint8_t *tcp, bool create) {
+	uint8_t key[20];
+	memcpy(key, ip6 + 8, 16);
+	memcpy(key + 16, tcp, 4);
+	for (int i = 0; i < TCP_FLOWS; i++)
+		if (tcp_flows[i].used && !memcmp(tcp_flows[i].key, key, sizeof(key)))
+			return &tcp_flows[i];
+	if (!create)
+		return NULL;
+	struct tcp_flow *f = &tcp_flows[tcp_flow_victim++ % TCP_FLOWS];
+	f->used = false;
+	memcpy(f->key, key, sizeof(key));
+	return f;
+}
+
+static void track_tcp(const uint8_t *eth, int len) {
+	if (len < 14 + 40 + 20 || eth[12] != 0x86 || eth[13] != 0xdd)
+		return;
+	const uint8_t *ip = eth + 14, *tcp = ip + 40;
+	int plen = ip[4] << 8 | ip[5];
+	if (ip[6] != 6 || 40 + plen > len - 14 || plen < 20)
+		return;
+	int data = plen - (tcp[12] >> 4) * 4;
+	if (data <= 0)
+		return;
+	uint32_t end = ((uint32_t) tcp[4] << 24 | tcp[5] << 16 | tcp[6] << 8 | tcp[7]) + data;
+	struct tcp_flow *f = tcp_flow(ip, tcp, true);
+	if (!f->used || (int32_t) (end - f->next) > 0)
+		f->next = end;
+	f->used = true;
+}
+
 static void deliver(struct daemon_state *state, const uint8_t *subframes, int len) {
 	struct buf *data_arr[AWDL_RX_MAX_SUBFRAMES];
 	struct buf **data = &data_arr[0];
@@ -178,6 +221,7 @@ static void deliver(struct daemon_state *state, const uint8_t *subframes, int le
 	awdl_rx_data_amsdu(frame, &data, NULL, NULL, &state->awdl_state);
 	buf_free(frame);
 	for (struct buf **d = &data_arr[0]; d < data; d++) {
+		track_tcp(buf_data(*d), buf_len(*d));
 		host_send(&state->io, buf_data(*d), buf_len(*d));
 		buf_free(*d);
 		piece_stats.subframes++;
@@ -254,15 +298,21 @@ static bool rx_piece(struct daemon_state *state, const uint8_t *buf, int len) {
 		piece_stats.skipped++;
 		return true; /* a lone first subframe: no header to rebuild it from */
 	}
-	/* Segment 1 payload is body[8, o) minus padding. Its subframe is
-	 * 102 + plen1 bytes padded to 4, so the padding is ambiguous unless the
-	 * second segment has the same length (full-size segments). */
+	/* Segment 1's payload is body[8, o) followed by 0-3 padding bytes, so
+	 * its length cannot be read from the buffer. It starts where the flow's
+	 * data received so far ends: length = seq2 - next. Rebuilt only when that
+	 * length and its padding fill the gap exactly; otherwise TCP retransmits
+	 * it. (Assuming the second segment's length corrupted the stream when the
+	 * first was shorter: TLS failed with a bad record MAC.) */
 	const uint8_t *s2 = body + o;
-	int ip_plen2 = s2[30 + 4] << 8 | s2[30 + 5];
-	int plen2 = ip_plen2 - 32;
+	const uint8_t *ip2 = s2 + 30, *tcp2 = ip2 + 40;
+	uint32_t seq2 = (uint32_t) tcp2[4] << 24 | tcp2[5] << 16 | tcp2[6] << 8 | tcp2[7];
+	struct tcp_flow *f = ip2[6] == 6 ? tcp_flow(ip2, tcp2, false) : NULL;
 	int x = o - 8;
-	if (plen2 > 0 && x - plen2 >= 0 && x - plen2 <= 3 && ((102 + plen2 + (x - plen2)) % 4) == 0)
-		rebuild_first(state, body, plen2, s2);
+	int plen1 = f && f->used ? (int32_t) (seq2 - f->next) : -1;
+	int pad = (4 - (102 + plen1) % 4) % 4;
+	if (!core_no_rebuild && plen1 > 0 && plen1 + pad == x)
+		rebuild_first(state, body, plen1, s2);
 	else
 		piece_stats.skipped++;
 	deliver(state, s2, blen - o);
@@ -281,6 +331,7 @@ void awdl_receive_frame(struct daemon_state *state, const uint8_t *buf, int len)
 	 * still delivered, and always freed. */
 	for (struct buf **data_start = &data_arr[0]; data_start < data; data_start++) {
 		log_pkt("rx", buf_data(*data_start), buf_len(*data_start));
+		track_tcp(buf_data(*data_start), buf_len(*data_start));
 		host_send(&state->io, buf_data(*data_start), buf_len(*data_start));
 		buf_free(*data_start);
 	}

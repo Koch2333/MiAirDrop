@@ -68,6 +68,7 @@ void awdl_send_unicast(struct ev_loop *loop, ev_timer *timer, int revents);
 void awdl_send_multicast(struct ev_loop *loop, ev_timer *timer, int revents);
 
 extern bool core_tlv_dump;
+extern bool core_no_rebuild;
 /* Peers can be reached: one is set up in the firmware (or it is long enough
  * since the start to assume so). */
 bool core_awdl_ready(void);

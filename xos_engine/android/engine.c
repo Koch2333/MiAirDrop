@@ -142,6 +142,9 @@ int xos_engine_start(int chan_num) {
 		if (io_tx_mcs < 0 || io_tx_mcs > 9)
 			io_tx_mcs = 3;
 		value[0] = '\0';
+		__system_property_get("debug.miairdrop.xos_norebuild", value);
+		core_no_rebuild = value[0] == '1';
+		value[0] = '\0';
 		__system_property_get("debug.miairdrop.xos_noqos", value);
 		awdl_tx_qos = value[0] != '1';
 		value[0] = '\0';
