@@ -3,4 +3,4 @@ name=MiAirDrop
 version=@VERSION@
 versionCode=@VERSION_CODE@
 author=wxxsfxyzm
-description=Stock Xiaomi "Share with Apple devices" (AirDrop) for the Xiaomi 17 Pro Max. Disables itself if the candidate firmware fails to boot; re-enable it in KernelSU and reboot to retry. / 接入小米原厂「与 Apple 设备互传」。候选固件开机失败时自动停用，在 KernelSU 重新启用并重启即可重试。
+description=Xiaomi's stock "Share with Apple devices" (AirDrop) for kernel 6.12.69.

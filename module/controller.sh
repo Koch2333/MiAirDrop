@@ -54,7 +54,7 @@ restore_wifi() {
 die() {
     rm -f "$FW_STATE/pending"
     restore_wifi
-    status "启动失败：$*"
+    status "Failed to start: $*"
     exit 1
 }
 
@@ -72,7 +72,7 @@ wifi_prefs() {
 }
 
 if ! wait_for 300 boot_completed; then
-    status '系统未完成启动，本次未加载。'
+    status 'The system did not finish booting; not loaded this boot.'
     exit 1
 fi
 
@@ -81,9 +81,13 @@ if [ "$(cat /sys/module/firmware_class/parameters/path)" != "$FIRMWARE_DIR" ]; t
     if [ -e "$FW_STATE/skipped" ]; then
         rm -f "$FW_STATE/skipped"
         disable_module
-        status '上次开机未能完成加载，已停用模块，当前使用原厂固件。在 KernelSU 重新启用并重启即可重试。'
+        status 'The last boot did not finish loading: module disabled, stock firmware in use. Re-enable it in KernelSU and reboot to retry.'
+    elif [ ! -e "$FW_STATE/pending" ]; then
+        # fw_select leaves "pending" until this script confirms the boot:
+        # without it, the preinit action never ran.
+        status 'Not loaded: KernelSU did not run the module preinit action (it selects the firmware). Use a KernelSU with module preinit support (the official v3.3.1 release has none).'
     else
-        status '本次开机未选用候选固件，未加载。'
+        status 'The candidate firmware was not selected this boot; not loaded.'
     fi
     exit 0
 fi
@@ -94,50 +98,50 @@ rm -f "$FW_STATE/skipped"
 case "$(uname -r)" in
     "$KERNEL_BASE"|"$KERNEL_BASE"[!0-9]*) ;;
     *) rm -f "$FW_STATE/pending"; disable_module
-       status "内核已不是 $KERNEL_BASE，需要重新编译适配。已停用模块，重启后使用原厂固件。"; exit 0 ;;
+       status "The kernel is no longer $KERNEL_BASE and needs a rebuild. Module disabled; stock firmware after reboot."; exit 0 ;;
 esac
-binder_published && { rm -f "$FW_STATE/pending"; status '系统已存在 XOS 服务，未加载。'; exit 0; }
+binder_published && { rm -f "$FW_STATE/pending"; status 'The system already has an XOS service; not loaded.'; exit 0; }
 
-wait_for 120 wlan_live || die '原厂 WLAN 未就绪'
-wait_for 60 wifi_prefs || die 'Wi-Fi 设置不可读'
+wait_for 120 wlan_live || die 'stock WLAN not ready'
+wait_for 60 wifi_prefs || die 'Wi-Fi settings unreadable'
 saved_hal=$(getprop init.svc.vendor.wifi_hal_legacy)
 saved_wpa=$(getprop init.svc.wpa_supplicant)
 log "saved wifi_on=$saved_wifi scan=$saved_scan hal=$saved_hal wpa=$saved_wpa"
 
 # --- Swap stock WLAN for the provider build ---
-status '正在接入原厂互传…'
+status 'Switching to the Wonder WLAN driver…'
 quiesced=1
 android /system/bin/am force-stop "$PACKAGE"
 wifi set-scan-always-available disabled
 wifi set-wifi-enabled disabled
 /system/bin/stop wpa_supplicant
 /system/bin/stop vendor.wifi_hal_legacy
-wait_for 25 service_stopped wpa_supplicant || die 'wpa_supplicant 未停止'
-wait_for 25 service_stopped vendor.wifi_hal_legacy || die 'Wi-Fi HAL 未停止'
-/system/bin/rmmod qca_cld3_peach_v2 || die '无法卸载原厂 WLAN'
-wait_for 10 wlan_unloaded || die '原厂 WLAN 未卸载'
+wait_for 25 service_stopped wpa_supplicant || die 'wpa_supplicant did not stop'
+wait_for 25 service_stopped vendor.wifi_hal_legacy || die 'Wi-Fi HAL did not stop'
+/system/bin/rmmod qca_cld3_peach_v2 || die 'cannot unload the stock WLAN driver'
+wait_for 10 wlan_unloaded || die 'stock WLAN driver not unloaded'
 # A symbol CRC mismatch (e.g. after an OTA) is rejected before module init,
 # so the stock driver can be loaded straight back.
 if ! /system/bin/insmod "$MODDIR/kmod/qca_cld3_peach_v2.ko"; then
     /system/bin/insmod "$STOCK_WLAN_KO"
     rm -f "$FW_STATE/pending"
     disable_module
-    die '驱动与当前系统不匹配（可能是系统更新），已恢复原厂驱动并停用模块，需要重新编译适配'
+    die 'driver does not match this system (system update?); stock driver restored and module disabled, needs a rebuild'
 fi
 # wlan0 is created after the load-time firmware boot has delivered the target
 # config (RF chains) that the consumer's capability query reads. The firmware
 # may then idle; the provider wakes it when a share starts.
-wait_for 30 wlan0_exists || die 'wlan0 未创建'
+wait_for 30 wlan0_exists || die 'wlan0 not created'
 restore_wifi
 
 # --- Wonder consumer ---
-/system/bin/insmod "$MODDIR/kmod/wonder.ko" || die '加载 wonder.ko 失败'
-wait_for 15 sysctl_ready || die 'wonder sysctl 未出现'
-echo 1 >/proc/sys/net/wonder/wonder_enable || die '无法启用 Wonder'
+/system/bin/insmod "$MODDIR/kmod/wonder.ko" || die 'loading wonder.ko failed'
+wait_for 15 sysctl_ready || die 'wonder sysctl did not appear'
+echo 1 >/proc/sys/net/wonder/wonder_enable || die 'cannot enable Wonder'
 
 # --- XOS service: supervised by init ---
-"$MODDIR/bin/injectrc" "$MODDIR/xos.rc" || die '注入 XOS 服务失败'
+"$MODDIR/bin/injectrc" "$MODDIR/xos.rc" || die 'injecting the XOS service failed'
 /system/bin/start miairdrop_xos
-wait_for 15 binder_published || die 'XOS 服务未发布'
+wait_for 15 binder_published || die 'XOS service not published'
 rm -f "$FW_STATE/pending"
-status '已就绪：使用小米原厂「与 Apple 设备互传」。'
+status 'Ready: Xiaomi stock "Share with Apple devices" in use.'

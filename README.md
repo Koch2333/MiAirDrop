@@ -22,7 +22,13 @@ supplies the missing pieces as a KernelSU module and uses the stock Xiaomi Share
 
 ## Usage
 
-Supported: Xiaomi 17 Pro Max (popsicle), HyperOS OS4.0.8.0, kernel 6.12.69, KernelSU.
+Requirements:
+
+- A Xiaomi phone with HyperOS on kernel 6.12.69 (tested: Xiaomi 17 Pro Max `popsicle` and Redmi `myron`,
+  OS4.0.8.0).
+- KernelSU with **module preinit** support. In official KernelSU that is version code 32693 or newer; the v3.3.1
+  release (32680) is too old. Forks number their versions differently: check that yours supports module preinit.
+  Without it the module installs but loads nothing, and its status (the module's action button) says so.
 
 1. Download `MiAirDrop-<version>.zip` from Releases, install it in KernelSU and reboot.
 2. Optional (recommended): install the LSPosed module APK, enable it and select "Xiaomi Share"
