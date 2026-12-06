@@ -15,7 +15,7 @@ supplies the missing pieces as a KernelSU module and uses the stock Xiaomi Share
 | `xos_bridge/` | The `IDomesticXOsComm` Binder service that Xiaomi Share talks to | GPL-3.0 |
 | `xos_engine/` | AWDL engine linked into `xos_bridge`: [OWL](https://github.com/seemoo-lab/owl) ported to the Wonder driver, with AWDL service discovery bridged to mDNS; bundles libev and the radiotap library (see `xos_engine/UPSTREAM.md`) | GPL-3.0 (bundled: BSD-2-Clause / ISC) |
 | `lsposed/` | Optional LSPosed module: AirDrop receiving follows Xiaomi Share's "discoverable by everyone" switch (10 minutes) instead of the receive page, and 5 GHz Wi-Fi stays connected during AirDrop | GPL-3.0 |
-| `kernel/wonder/` | Wonder consumer (`wonder.ko`), based on the Wonder driver in AOSP `kernel/common` | GPL-2.0 |
+| `kernel/wonder/` | Wonder consumer (`wonder.ko`), based on the [Wonder driver](https://android.googlesource.com/kernel/common/+/refs/heads/android-mainline/drivers/android/wonder/) in AOSP `kernel/common`; written for GKI 6.12 (android16-6.12), other kernels need small API adaptations (see the top of `main.c`) | GPL-2.0 |
 | `kernel/patches/` | Patches against public sources (AOSP, MiCode, CodeLinaro), including the WLAN provider | Same as the patched files (GPL-2.0 / ISC) |
 | `third_party/injectrc` | [injectrc](https://github.com/5ec1cff/injectrc) (submodule), injects an rc script into init | See its repository |
 | `blobs/` | List and checksums of the required proprietary files (the files themselves are not in this repository) | — |
@@ -54,7 +54,7 @@ checkout at that commit can be passed to `setup.sh` as the second argument.
 ### KernelSU module (macOS or Linux; needs the Android NDK, CMake and Ninja)
 
 ```sh
-python3 tools/build.py --version 2026.12.05.2 --kmods ~/miairdrop-kernel/out-ko --blobs <proprietary files directory>
+python3 tools/build.py --version 2026.12.06.1 --kmods ~/miairdrop-kernel/out-ko --blobs <proprietary files directory>
 ```
 
 See [blobs/README.md](blobs/README.md) for the `--blobs` directory. Host tests only:
@@ -68,6 +68,18 @@ cd lsposed && ./gradlew :app:assembleRelease
 
 Signing: `lsposed/keystore.properties` (see `keystore.properties.example`), or the environment variables
 `SIGNING_KEY`, `KEYSTORE_PASSWORD`, `ALIAS` and `KEY_PASSWORD`. Without either, the APK is unsigned.
+
+## Acknowledgements
+
+- [OWL](https://github.com/seemoo-lab/owl) by the Secure Mobile Networking Lab (SEEMOO) at TU Darmstadt, the
+  open AWDL implementation that the AWDL engine is ported from, and their research on AWDL that made it possible.
+- [injectrc](https://github.com/5ec1cff/injectrc) by 5ec1cff, which runs the XOS service under init.
+- [radiotap-library](https://github.com/radiotap/radiotap-library) and [libev](http://software.schmorp.de/pkg/libev.html),
+  bundled with the engine.
+- The [Wonder driver](https://android.googlesource.com/kernel/common/+/refs/heads/android-mainline/drivers/android/wonder/)
+  in AOSP `kernel/common` (android-mainline), which `kernel/wonder/` is based on.
+- [DexKit](https://github.com/LuckyPray/DexKit) and the [libxposed](https://github.com/libxposed/api) API, used by
+  the LSPosed module.
 
 ## Disclaimer
 

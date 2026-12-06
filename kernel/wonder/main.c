@@ -1,4 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
+/*
+ * Wonder consumer for Xiaomi's WonderTap provider (interface version 1.6.5).
+ *
+ * Based on the Wonder driver in AOSP kernel/common (android-mainline,
+ * drivers/android/wonder/), written for and tested only on GKI 6.12
+ * (android16-6.12, 6.12.69). The kernel API used is 6.12's: mac80211
+ * sta_rc_update and config(hw, changed), a void platform_driver.remove and a
+ * const struct ctl_table in sysctl handlers. Other kernels need those
+ * adapted. The provider ABI is checked by the BUILD_BUG_ONs in
+ * xiaomi_wonder_init.
+ */
 #include <linux/component.h>
 #include <linux/module.h>
 #include <linux/of.h>
@@ -6,6 +17,7 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/sysctl.h>
+#include <linux/version.h>
 #include <net/net_namespace.h>
 
 #include "core.h"
@@ -20,7 +32,13 @@ struct xiaomi_wonder {
 	struct device_node *provider_node;
 	struct wonder_data *wonder;
 	struct mutex lock;
+	/* Before 6.6 register_net_sysctl() walked the table up to an empty
+	 * entry; since then it takes the array size and rejects empty entries. */
+#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)
+	struct ctl_table table[2];
+#else
 	struct ctl_table table[1];
+#endif
 	struct ctl_table_header *sysctl;
 	int enabled;
 };

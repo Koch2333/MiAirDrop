@@ -15,8 +15,9 @@
  * peer not synchronised with us could otherwise be missed. Our advertised
  * channel sequence says exactly that, so peers only send when we listen.
  *
- * The Wi-Fi channel is checked every second, so hopping follows the STA when
- * it changes band or channel while AWDL runs.
+ * The Wi-Fi channel is checked every second: if the STA stops conflicting
+ * while AWDL runs, AWDL gets every slot; hopping itself can only be turned on
+ * when AWDL starts (the driver applies it in wonder_start).
  *
  * The schedule is started on an AWDL slot boundary: GET_MAC_TSF pairs the
  * firmware TSF with CLOCK_MONOTONIC, the clock AWDL timing uses. It is sent
@@ -68,7 +69,8 @@ static struct {
 	uint64_t last_traffic;
 	uint64_t last_log;
 	uint64_t last_check;
-	int flips;          /* consecutive checks that disagree with enabled */
+	int flips;          /* consecutive checks that disagree with conflict */
+	bool conflict;      /* the STA needs the radio on another channel */
 	bool active;        /* AWDL is running (hopping_wanted was called) */
 } hop;
 
@@ -89,7 +91,8 @@ bool hopping_wanted(int wlan_ifindex, uint32_t awdl_freq) {
 	if (awdl_freq < 5000 || !hop.wifi_ifindex)
 		return false;
 	hop.sta_freq = wnl_get_iface_freq(hop.wifi_ifindex);
-	return conflicts(hop.sta_freq) && hopping_test != 2;
+	hop.conflict = conflicts(hop.sta_freq) && hopping_test != 2;
+	return hop.conflict;
 }
 
 void hopping_enable(void) {
@@ -170,10 +173,14 @@ static void send_schedule(struct awdl_state *state, uint64_t now) {
 
 /*
  * The Wi-Fi STA may change band or channel while AWDL runs (band steering,
- * roaming). Once a second: follow it, turning the firmware's channel hopping
- * on or off after two consistent checks (a roam briefly reads as no channel).
+ * roaming). The driver applies CHANNEL_HOPPING only when the interface comes
+ * up (wonder_start), but channel schedules take effect at once. So once a
+ * second: with hopping on, a STA that no longer conflicts gets AWDL in every
+ * slot until it does again; with hopping off, a conflict can only be noted
+ * (it takes effect at the next AWDL start). Two consistent checks are needed
+ * (a roam briefly reads as no channel).
  */
-static void follow_wifi(struct awdl_state *state, uint64_t now) {
+static void follow_wifi(uint64_t now) {
 	if (!hop.active || now - hop.last_check < RESEND_US)
 		return;
 	hop.last_check = now;
@@ -185,35 +192,25 @@ static void follow_wifi(struct awdl_state *state, uint64_t now) {
 	uint32_t sta = hop.wifi_ifindex ? wnl_get_iface_freq(hop.wifi_ifindex) : 0;
 	if (!sta)
 		hop.wifi_ifindex = if_nametoindex(WIFI_IFNAME); /* wlan0 may be recreated */
-	bool want = conflicts(sta) && hopping_test != 2;
-	if (want == hop.enabled) {
+	bool conflict = conflicts(sta) && hopping_test != 2;
+	if (conflict == hop.conflict) {
 		hop.flips = 0;
 		return;
 	}
 	if (++hop.flips < 2)
 		return;
 	hop.flips = 0;
-	int err = wnl_set_feature(hop.wlan_ifindex, WONDER_FEATURE_CHANNEL_HOPPING, want);
-	if (err < 0) {
-		log_warn("channel hopping: firmware refused turning it %s (%d)", want ? "on" : "off", err);
-		return;
-	}
-	if (want) {
+	hop.conflict = conflict;
+	if (conflict)
 		hop.sta_freq = sta;
-		hop.mask = 0;
-		hop.last_send = 0;
-		hop.why = NULL;
-		hopping_enable();
-	} else {
-		hop.enabled = false;
-		for (int i = 0; i < SLOTS; i++)
-			state->channel.sequence[i] = state->channel.master;
-		log_info("channel hopping: off, Wi-Fi now %u MHz", sta);
-	}
+	if (hop.enabled)
+		log_info("channel hopping: Wi-Fi now %u MHz, %s", sta, conflict ? "sharing the radio" : "AWDL in all slots");
+	else if (conflict)
+		log_info("channel hopping: Wi-Fi now %u MHz; sharing starts with the next AWDL start", sta);
 }
 
 void hopping_tick(struct awdl_state *state, uint64_t now) {
-	follow_wifi(state, now);
+	follow_wifi(now);
 	if (!hop.enabled)
 		return;
 	uint64_t eaw_us = ieee80211_tu_to_usec(EAW_TU);
@@ -235,6 +232,8 @@ void hopping_tick(struct awdl_state *state, uint64_t now) {
 	/* half a period: a peer on the AWDL channel at all listens in each half */
 	if (now - hop.last_discover < SLOTS / 2 * eaw_us)
 		why = why ? why : "discovery";
+	if (!hop.conflict)
+		why = "no conflict";
 	if (hopping_test == 1)
 		why = "test";
 	if (why)
