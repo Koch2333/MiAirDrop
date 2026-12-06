@@ -16,8 +16,10 @@
 
 #include "core.h"
 #include "log.h"
+#include "hopping.h"
 #include "mdns_bridge.h"
 #include "peers.h"
+#include "tx.h"
 
 #define WLAN_IFNAME "wonder0"
 #define HOST_IFNAME "xos0"
@@ -27,6 +29,7 @@
 #define WITHDRAW_SECONDS 1.5
 
 extern int io_wlan_channel;
+extern int io_tx_mcs;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct daemon_state state;
@@ -129,6 +132,21 @@ int xos_engine_start(int chan_num) {
 		char value[PROP_VALUE_MAX] = "";
 		__system_property_get("debug.miairdrop.xos_tlvdump", value);
 		core_tlv_dump = value[0] == '1';
+		__system_property_get("debug.miairdrop.xos_hoplog", value);
+		hopping_log = value[0] == '1';
+		value[0] = '\0';
+		__system_property_get("debug.miairdrop.xos_hoptest", value);
+		hopping_test = atoi(value);
+		value[0] = '\0';
+		io_tx_mcs = __system_property_get("debug.miairdrop.xos_mcs", value) > 0 ? atoi(value) : 3;
+		if (io_tx_mcs < 0 || io_tx_mcs > 9)
+			io_tx_mcs = 3;
+		value[0] = '\0';
+		__system_property_get("debug.miairdrop.xos_noqos", value);
+		awdl_tx_qos = value[0] != '1';
+		value[0] = '\0';
+		__system_property_get("debug.miairdrop.xos_nobloom", value);
+		bridge_no_bloom = value[0] == '1';
 		__system_property_get("debug.miairdrop.xos_pktlog", value);
 		core_pkt_log = value[0] == '1';
 		core_pkt_log_reset();
@@ -136,7 +154,7 @@ int xos_engine_start(int chan_num) {
 		if (__system_property_get("debug.miairdrop.xos_log", value) > 0)
 			log_set_level(atoi(value));
 	}
-	log_info("start: channel %d%s", chan_num, core_tlv_dump ? " (tlv dump)" : "");
+	log_info("start: channel %d, tx VHT MCS %d, %s data%s", chan_num, io_tx_mcs, awdl_tx_qos ? "QoS" : "plain", core_tlv_dump ? " (tlv dump)" : "");
 	memset(&state, 0, sizeof(state));
 	io_wlan_channel = chan_num;
 	err = awdl_init(&state, WLAN_IFNAME, HOST_IFNAME, chan, NULL);

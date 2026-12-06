@@ -101,9 +101,15 @@ static rx_handler_result_t wonder_rx_80211_frame(struct wonder_data *wonder, str
 	    !pskb_may_pull(skb, radiotap_length + sizeof(__le16)))
 		goto drop;
 	hdr = (struct ieee80211_hdr *)(skb->data + radiotap_length);
+	/*
+	 * Not an 802.11 header: the firmware delivers a received A-MSDU without
+	 * its first part (802.11 header, first subframe header and the start of
+	 * its packet), so the buffer starts inside the first subframe. Dropping
+	 * it lost most of what a Mac sent. The consumer reassembles it.
+	 */
 	if ((!ieee80211_is_mgmt(hdr->frame_control) && !ieee80211_is_data(hdr->frame_control)) ||
 	    (le16_to_cpu(hdr->frame_control) & IEEE80211_FCTL_VERS))
-		goto drop;
+		goto deliver;
 	header_length = ieee80211_hdrlen(hdr->frame_control);
 	if (header_length < 24 || !pskb_may_pull(skb, radiotap_length + header_length))
 		goto drop;
@@ -124,6 +130,7 @@ static rx_handler_result_t wonder_rx_80211_frame(struct wonder_data *wonder, str
 			pr_err("Dropping frame with frame control: %x.\n", hdr->frame_control);
 		goto drop;
 	}
+deliver:
 	/* Populate necessary metadata for mac80211 */
 	skb->dev = wonder->vdev;
 
@@ -1165,7 +1172,10 @@ void wonder_features_exit(struct wonder_data *wonder)
 	cancel_delayed_work_sync(&wonder->tx_work);
 	ieee80211_unregister_hw(wonder->hw);
 	cancel_delayed_work_sync(&wonder->tx_work);
-	flush_workqueue(wonder->workqueue);
+	/* pdev_down_work runs on this workqueue and calls here: flushing the
+	 * queue from its own work item never returns (rmmod hangs in D state). */
+	if (current_work() != &wonder->pdev_down_work)
+		flush_workqueue(wonder->workqueue);
 	pr_debug("Wonder Virtual Soft-MAC Driver unloaded successfully.\n");
 }
 

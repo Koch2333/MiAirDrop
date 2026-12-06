@@ -51,6 +51,28 @@ struct wnl_station {
 };
 int wnl_set_station_info(int ifindex, uint32_t action, const struct wnl_station *sta);
 
+/* Operating frequency (MHz) of a connected interface, e.g. the Wi-Fi STA; 0 if none. */
+uint32_t wnl_get_iface_freq(int ifindex);
+
+/* GET_MAC_TSF: the firmware TSF (us) and the CLOCK_MONOTONIC time (ns) it was read at. */
+int wnl_get_mac_tsf(int ifindex, uint32_t *tsf, uint64_t *mono_ns);
+
+/* SET_CHANNEL_SCHEDULE_REQ: the firmware visits @list (one entry per @dwell_tu)
+ * cyclically, starting with entry @next_index at TSF @switch_tsf. @role: 0 the
+ * raw (AWDL) channel, 1 the Wi-Fi STA's channel. @bandwidth: 0 20, 1 40, 2 80 MHz. */
+#define WNL_ROLE_RAW 0
+#define WNL_ROLE_STA 1
+struct wnl_schedule_entry {
+	uint32_t freq;
+	uint32_t bandwidth;
+	uint32_t role;
+};
+int wnl_set_channel_schedule(int ifindex, const struct wnl_schedule_entry *list, uint8_t count,
+                             uint32_t next_index, uint32_t dwell_tu, uint32_t switch_tsf);
+
+/* GET_CHANNEL_STATUS_REPORT as text (research aid). */
+int wnl_get_channel_status(int ifindex, char *out, int room);
+
 /* RTM_NEWNEIGH / RTM_DELNEIGH, permanent IPv6 neighbor entries. */
 int rtnl_neighbor(int ifindex, const struct ether_addr *eth, const struct in6_addr *in6, bool add);
 

@@ -67,6 +67,9 @@ int awdl_valid_llc_header(const struct buf *frame);
 int awdl_rx_data(const struct buf *frame, struct buf ***out,
                  const struct ether_addr *src, const struct ether_addr *dst, struct awdl_state *state);
 
+/* MiAirDrop: size of the frame array passed to awdl_rx (subframes of one A-MSDU). */
+#define AWDL_RX_MAX_SUBFRAMES 16
+
 int awdl_rx_data_amsdu(const struct buf *frame, struct buf ***out,
                        const struct ether_addr *src, const struct ether_addr *dst, struct awdl_state *state);
 

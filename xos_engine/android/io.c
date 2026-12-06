@@ -19,6 +19,7 @@
 #include <linux/if_packet.h>
 #include <linux/if_tun.h>
 
+#include "hopping.h"
 #include "log.h"
 #include "netutils.h"
 #include "wonder_nl.h"
@@ -30,6 +31,9 @@
 
 /* Set by the engine before io_state_init: AWDL channel number (6, 44 or 149). */
 int io_wlan_channel = 149;
+/* Starting VHT MCS (2 streams, 80 MHz) for injected frames, as the stock
+ * library sets it (debug.miairdrop.xos_mcs); hardware rate adaptation is on. */
+int io_tx_mcs = 3;
 
 static int channel_freq(int channel) {
 	return channel <= 14 ? 2407 + 5 * channel : 5000 + 5 * channel;
@@ -66,7 +70,7 @@ static int configure_wonder(struct io_state *state, const struct ether_addr *bss
 	/* Discovery works without it; the stock library also continues. */
 	if (band_5g && wnl_set_fixed_tx_rate(state->wlan_ifindex, WONDER_VEN_ATTR_FIXED_TX_RATE_PREAMBLE_VHT,
 	                                     WONDER_VEN_ATTR_FIXED_TX_RATE_BW_80,
-	                                     WONDER_VEN_ATTR_FIXED_TX_RATE_GI_0_8_US, 2, 3) < 0)
+	                                     WONDER_VEN_ATTR_FIXED_TX_RATE_GI_0_8_US, 2, io_tx_mcs) < 0)
 		log_warn("continuing without fixed tx rate");
 	/* Aggregation and rate adaptation, as the stock library applies them at
 	 * every start: A-MPDU on, A-MSDU off, hardware rate adaptation on, channel
@@ -74,8 +78,19 @@ static int configure_wonder(struct io_state *state, const struct ether_addr *bss
 	int ampdu = wnl_set_feature(state->wlan_ifindex, WONDER_FEATURE_AMPDU, true);
 	int amsdu = wnl_set_feature(state->wlan_ifindex, WONDER_FEATURE_AMSDU, false);
 	int ra = wnl_set_feature(state->wlan_ifindex, WONDER_FEATURE_HW_RATE_ADAPTATION, true);
-	err = wnl_set_feature(state->wlan_ifindex, WONDER_FEATURE_CHANNEL_HOPPING, false);
-	log_info("aggregation: ampdu=%d amsdu=%d ra=%d hopping=%d", ampdu, amsdu, ra, err);
+	/* Channel hopping only when the Wi-Fi STA needs the radio on another
+	 * channel (hopping.c); the stock library always turns it off. */
+	bool hopping = hopping_wanted(state->wlan_ifindex, channel_freq(io_wlan_channel));
+	err = wnl_set_feature(state->wlan_ifindex, WONDER_FEATURE_CHANNEL_HOPPING, hopping);
+	if (hopping && err < 0) {
+		log_warn("channel hopping refused (%d), sharing the radio without it", err);
+		hopping = false;
+		err = wnl_set_feature(state->wlan_ifindex, WONDER_FEATURE_CHANNEL_HOPPING, false);
+	}
+	if (hopping)
+		hopping_enable();
+	log_info("aggregation: ampdu=%d amsdu=%d ra=%d hopping=%d (%s)", ampdu, amsdu, ra, err,
+	         hopping ? "on" : "off");
 	if (ampdu < 0 || amsdu < 0 || ra < 0)
 		return -EIO;
 	return err;

@@ -9,6 +9,7 @@
 #include <errno.h>
 #include <net/if.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -347,6 +348,167 @@ int wnl_set_station_info(int ifindex, uint32_t action, const struct wnl_station 
 	}
 	nest_end(&m, data);
 	return vendor_send(&m, "SET_STATION_INFO");
+}
+
+/* Walks the attributes of a generic netlink reply, then those nested in
+ * NL80211_ATTR_VENDOR_DATA when @vendor. */
+typedef void (*attr_cb)(uint16_t type, const uint8_t *data, int len, void *arg);
+static void walk_attrs(const uint8_t *p, int len, attr_cb cb, void *arg) {
+	for (const struct nlattr *a = (const struct nlattr *) p; len >= NLA_HDRLEN && a->nla_len >= NLA_HDRLEN && a->nla_len <= len;
+	     len -= NLA_ALIGN(a->nla_len), a = (const struct nlattr *) ((const uint8_t *) a + NLA_ALIGN(a->nla_len)))
+		cb(a->nla_type & NLA_TYPE_MASK, (const uint8_t *) a + NLA_HDRLEN, a->nla_len - NLA_HDRLEN, arg);
+}
+
+struct iface_freq {
+	uint32_t freq;
+};
+
+static void iface_attr(uint16_t type, const uint8_t *data, int len, void *arg) {
+	if (type == NL80211_ATTR_WIPHY_FREQ && len >= 4)
+		memcpy(&((struct iface_freq *) arg)->freq, data, 4);
+}
+
+static int iface_reply(struct nlmsghdr *nlh, void *arg) {
+	walk_attrs((uint8_t *) NLMSG_DATA(nlh) + GENL_HDRLEN, nlh->nlmsg_len - NLMSG_HDRLEN - GENL_HDRLEN, iface_attr, arg);
+	return 0;
+}
+
+uint32_t wnl_get_iface_freq(int ifindex) {
+	struct msg m;
+	struct iface_freq out = {0};
+	genl_start(&m, nl80211_id, NL80211_CMD_GET_INTERFACE, 0);
+	attr_u32(&m, NL80211_ATTR_IFINDEX, ifindex);
+	if (transact(genl_fd, &m, iface_reply, &out) < 0)
+		return 0;
+	return out.freq;
+}
+
+struct mac_tsf {
+	uint32_t tsf;
+	uint64_t before, after;
+	bool have_tsf;
+};
+
+static void tsf_attr(uint16_t type, const uint8_t *data, int len, void *arg) {
+	struct mac_tsf *out = arg;
+	if (type == WONDER_VEN_ATTR_MAC_TSF && len >= 4) {
+		memcpy(&out->tsf, data, 4);
+		out->have_tsf = true;
+	} else if (type == WONDER_VEN_ATTR_MAC_TSF_SYS_TIME_BEFORE && len >= 8) {
+		memcpy(&out->before, data, 8);
+	} else if (type == WONDER_VEN_ATTR_MAC_TSF_SYS_TIME_AFTER && len >= 8) {
+		memcpy(&out->after, data, 8);
+	}
+}
+
+static void tsf_vendor_attr(uint16_t type, const uint8_t *data, int len, void *arg) {
+	if (type == NL80211_ATTR_VENDOR_DATA)
+		walk_attrs(data, len, tsf_attr, arg);
+}
+
+static int tsf_reply(struct nlmsghdr *nlh, void *arg) {
+	walk_attrs((uint8_t *) NLMSG_DATA(nlh) + GENL_HDRLEN, nlh->nlmsg_len - NLMSG_HDRLEN - GENL_HDRLEN,
+	           tsf_vendor_attr, arg);
+	return 0;
+}
+
+int wnl_get_mac_tsf(int ifindex, uint32_t *tsf, uint64_t *mono_ns) {
+	struct msg m;
+	struct mac_tsf out = {0};
+	vendor_start(&m, ifindex, WONDER_VEN_SUBCMD_GET_MAC_TSF);
+	int err = transact(genl_fd, &m, tsf_reply, &out);
+	if (err < 0)
+		return err;
+	if (!out.have_tsf || !out.before || out.after < out.before)
+		return -ENODATA;
+	*tsf = out.tsf;
+	*mono_ns = out.before + (out.after - out.before) / 2;
+	return 0;
+}
+
+int wnl_set_channel_schedule(int ifindex, const struct wnl_schedule_entry *list, uint8_t count,
+                             uint32_t next_index, uint32_t dwell_tu, uint32_t switch_tsf) {
+	struct msg m;
+	vendor_start(&m, ifindex, WONDER_VEN_SUBCMD_SET_CHANNEL_SCHEDULE_REQ);
+	struct nlattr *data = attr_put(&m, NL80211_ATTR_VENDOR_DATA, NULL, 0);
+	attr_put(&m, WONDER_VEN_ATTR_CHANNEL_SCHEDULE_LIST_LEN, &count, 1);
+	attr_u32(&m, WONDER_VEN_ATTR_CHANNEL_SCHEDULE_NEXT_IDX, next_index);
+	attr_u32(&m, WONDER_VEN_ATTR_CHANNEL_SCHEDULE_DWELL_TIME, dwell_tu);
+	attr_u32(&m, WONDER_VEN_ATTR_CHANNEL_SCHEDULE_SWITCH_TIME, switch_tsf);
+	struct nlattr *nlist = nest_start(&m, WONDER_VEN_ATTR_CHANNEL_SCHEDULE_LIST);
+	for (unsigned i = 0; i < count; i++) {
+		struct nlattr *entry = nest_start(&m, i + 1);
+		attr_u32(&m, WONDER_VEN_ATTR_CHANNEL_LIST_ENTRY_FREQ, list[i].freq);
+		attr_u32(&m, WONDER_VEN_ATTR_CHANNEL_LIST_ENTRY_BW, list[i].bandwidth);
+		attr_u32(&m, WONDER_VEN_ATTR_CHANNEL_LIST_ENTRY_ROLE, list[i].role);
+		nest_end(&m, entry);
+	}
+	nest_end(&m, nlist);
+	nest_end(&m, data);
+	return vendor_send(&m, "SET_CHANNEL_SCHEDULE_REQ");
+}
+
+struct status_walk {
+	char *out;
+	int room, used;
+	uint32_t req_tsf, cur_idx;
+};
+
+static void status_entry_attr(uint16_t type, const uint8_t *data, int len, void *arg) {
+	struct status_walk *w = arg;
+	uint32_t v = 0;
+	if (len >= 4)
+		memcpy(&v, data, 4);
+	else if (len >= 2)
+		v = data[0] | data[1] << 8;
+	static const char *const names[] = {"", "sw", "f", "st", "end", "tx", "rx"};
+	if (type >= 1 && type <= 6 && w->used < w->room)
+		w->used += snprintf(w->out + w->used, w->room - w->used, "%s=%u%s", names[type], v,
+		                    type == 6 ? "; " : ",");
+}
+
+static void status_list_attr(uint16_t type, const uint8_t *data, int len, void *arg) {
+	(void) type;
+	walk_attrs(data, len, status_entry_attr, arg);
+}
+
+static void status_attr(uint16_t type, const uint8_t *data, int len, void *arg) {
+	struct status_walk *w = arg;
+	if (type == WONDER_VEN_ATTR_CH_STATUS_REPORT_REQ_TSF && len >= 4)
+		memcpy(&w->req_tsf, data, 4);
+	else if (type == WONDER_VEN_ATTR_CH_STATUS_REPORT_CUR_IDX && len >= 4)
+		memcpy(&w->cur_idx, data, 4);
+	else if (type == WONDER_VEN_ATTR_CH_STATUS_REPORT_LIST)
+		walk_attrs(data, len, status_list_attr, arg);
+}
+
+static void status_vendor_attr(uint16_t type, const uint8_t *data, int len, void *arg) {
+	if (type == NL80211_ATTR_VENDOR_DATA)
+		walk_attrs(data, len, status_attr, arg);
+}
+
+static int status_reply(struct nlmsghdr *nlh, void *arg) {
+	walk_attrs((uint8_t *) NLMSG_DATA(nlh) + GENL_HDRLEN, nlh->nlmsg_len - NLMSG_HDRLEN - GENL_HDRLEN,
+	           status_vendor_attr, arg);
+	return 0;
+}
+
+int wnl_get_channel_status(int ifindex, char *out, int room) {
+	struct msg m;
+	struct status_walk w = {out, room, 0, 0, 0};
+	out[0] = '\0';
+	vendor_start(&m, ifindex, WONDER_VEN_SUBCMD_GET_CHANNEL_STATUS_REPORT);
+	int err = transact(genl_fd, &m, status_reply, &w);
+	if (err < 0)
+		return err;
+	int n = strlen(out);
+	char head[48];
+	snprintf(head, sizeof(head), "req=%u cur=%u ", w.req_tsf, w.cur_idx);
+	if ((int) strlen(head) + n < room) {
+		memmove(out + strlen(head), out, n + 1);
+		memcpy(out, head, strlen(head));
+	}
+	return 0;
 }
 
 int rtnl_neighbor(int ifindex, const struct ether_addr *eth, const struct in6_addr *in6, bool add) {

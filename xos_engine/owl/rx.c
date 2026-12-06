@@ -390,8 +390,12 @@ int awdl_rx_data(const struct buf *frame, struct buf ***out, const struct ether_
 
 int awdl_rx_data_amsdu(const struct buf *frame, struct buf ***out, const struct ether_addr *src __attribute__((unused)),
                        const struct ether_addr *dst __attribute__((unused)), struct awdl_state *state) {
-	/* Iterate over all subframes */
-	while (buf_len(frame) > 0) {
+	int subframes = 0;
+	/* Iterate over all subframes. MiAirDrop: bytes too short for a subframe
+	 * header end the A-MSDU (the Wonder driver leaves the FCS on data frames
+	 * without flagging it in radiotap, and padding can precede it); at most
+	 * AWDL_RX_MAX_SUBFRAMES subframes fit the caller's array. */
+	while (buf_len(frame) >= 14 && subframes < AWDL_RX_MAX_SUBFRAMES) {
 		struct ether_addr src_a, dst_a;
 		uint16_t len_a;
 		int err;
@@ -408,6 +412,7 @@ int awdl_rx_data_amsdu(const struct buf *frame, struct buf ***out, const struct 
 		buf_free(subframe);
 		if (err < 0)
 			return err;
+		subframes++;
 		BUF_STRIP(frame, len_a); /* strip frame */
 		if (buf_len(frame) > 0)
 			BUF_STRIP(frame, (4 - ((14 + len_a) % 4)) % 4); /* strip padding */
@@ -467,9 +472,13 @@ int awdl_rx(const struct buf *frame, struct buf ***data_frame, struct awdl_state
 	const struct ieee80211_hdr *ieee80211;
 	const struct ether_addr *from, *to;
 	uint16_t fc, qosc; /* frame and QoS control */
-	signed char rssi;
+	/* MiAirDrop: the Wonder radiotap header has only the channel field, so
+	 * radiotap_parse() sets neither: uninitialised, stack garbage decided
+	 * whether every frame was dropped as bad FCS, had 4 bytes cut off as an
+	 * FCS, or was ignored for low RSSI, differently in every build. */
+	signed char rssi = 0;
 	uint64_t tsft;
-	uint8_t flags;
+	uint8_t flags = 0;
 
 	tsft = clock_time_us(); /* TODO Radiotap TSFT is more accurate but then need to access TSF in clock_time_us() */
 	if (radiotap_parse(frame, &rssi, &flags, NULL /* &tsft */) < 0)
@@ -501,6 +510,10 @@ int awdl_rx(const struct buf *frame, struct buf ***data_frame, struct awdl_state
 		case IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA | IEEE80211_STYPE_QOS_DATA:
 			READ_LE16(frame, 0, &qosc);
 			BUF_STRIP(frame, IEEE80211_QOS_CTL_LEN);
+			/* MiAirDrop: the Order bit on a QoS data frame means a 4-byte HT
+			 * Control field follows (+HTC); macOS sets it on bulk data. */
+			if (fc & IEEE80211_FCTL_ORDER)
+				BUF_STRIP(frame, 4);
 			/* TODO should handle block acks if required (IEEE80211_QOS_CTL_ACK_POLICY_XYZ) */
 			if (qosc & IEEE80211_QOS_CTL_A_MSDU_PRESENT)
 				return awdl_rx_data_amsdu(frame, data_frame, from, to, state);

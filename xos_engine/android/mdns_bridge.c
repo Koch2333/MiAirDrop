@@ -530,12 +530,14 @@ int bridge_append_tlvs(uint8_t *out, int room) {
 #define AIRDROP_BLOOM_A 158
 #define AIRDROP_BLOOM_B 226
 
+bool bridge_no_bloom; /* research: debug.miairdrop.xos_nobloom=1 */
+
 int bridge_service_params(uint8_t *out) {
 	/* 3 unknown bytes, le16 SUI, le32 mask of non-zero filter bytes, those
 	 * bytes in mask order. */
 	/* Only a complete set: macOS builds its discovery result from the first
 	 * records it takes and AirDrop needs the TXT record before it connects. */
-	bool airdrop = own.has_ptr && own.has_srv && own.has_txt && core_awdl_ready();
+	bool airdrop = own.has_ptr && own.has_srv && own.has_txt && core_awdl_ready() && !bridge_no_bloom;
 	static bool advertised_airdrop;
 	if (airdrop != advertised_airdrop) {
 		advertised_airdrop = airdrop;

@@ -233,21 +233,30 @@ int awdl_init_service_params_tlv(uint8_t *buf, const struct awdl_state *state __
 	return sizeof(struct awdl_service_params_tlv);
 }
 
+/* MiAirDrop: HT capabilities as iPhones advertise them (two streams, MCS 0-15,
+ * 40 MHz, SGI, LDPC) instead of OWL's single stream. Transfer speed did not
+ * change measurably with it. */
 int awdl_init_ht_capabilities_tlv(uint8_t *buf, const struct awdl_state *state __attribute__((unused))) {
-	struct awdl_ht_capabilities_tlv *tlv = (struct awdl_ht_capabilities_tlv *) buf;
-
+	static const uint8_t value[] = {0x00, 0x00, 0x6f, 0x88, 0x1b, 0xff, 0xff, 0x00, 0x00, 0x00,
+	                                0x00, 0x00, 0x00, 0x00, 0x00, 0x96, 0x00, 0x01, 0x00, 0x00};
+	struct tl *tlv = (struct tl *) buf;
 	tlv->type = AWDL_ENHANCED_DATA_RATE_CAPABILITIES_TLV;
-	tlv->length = htole16(sizeof(struct awdl_ht_capabilities_tlv) - sizeof(struct tl));
+	tlv->length = htole16(sizeof(value));
+	memcpy(buf + sizeof(struct tl), value, sizeof(value));
+	return sizeof(struct tl) + sizeof(value);
+}
 
-	/* TODO extract capabilities from nl80211 (nl80211_band_attr) */
-	tlv->ht_capabilities = htole16(0x11ce);
-	tlv->ampdu_params = 0x1b;
-	tlv->rx_mcs = 0xff; /* one stream, all MCS */
-
-	tlv->unknown = htole16(0);
-	tlv->unknown2 = htole16(0);
-
-	return sizeof(struct awdl_ht_capabilities_tlv);
+/* MiAirDrop: IEEE 802.11 container TLV with a VHT Capabilities element, as
+ * iPhones send it (two streams, MCS 0-9, 80 MHz, LDPC, SGI, A-MPDU exponent 7;
+ * the 160 MHz bits are left out since the AWDL channel is 80 MHz wide). */
+int awdl_init_vht_capabilities_tlv(uint8_t *buf, const struct awdl_state *state __attribute__((unused))) {
+	static const uint8_t value[] = {0xbf, 0x0c, 0x32, 0xf0, 0xb1, 0x13, 0xfa, 0xff, 0x00, 0x00,
+	                                0xfa, 0xff, 0x00, 0x20};
+	struct tl *tlv = (struct tl *) buf;
+	tlv->type = AWDL_IEEE80211_CNTNR_TLV;
+	tlv->length = htole16(sizeof(value));
+	memcpy(buf + sizeof(struct tl), value, sizeof(value));
+	return sizeof(struct tl) + sizeof(value);
 }
 
 int awdl_init_data_path_state_tlv(uint8_t *buf, const struct awdl_state *state) {
@@ -347,9 +356,18 @@ int ieee80211_init_awdl_action_hdr(uint8_t *buf, const struct ether_addr *src, c
 	return ieee80211_init_awdl_hdr(buf, src, dst, state, IEEE80211_FTYPE_MGMT | IEEE80211_STYPE_ACTION);
 }
 
+/* MiAirDrop: QoS data (TID 0), as Apple devices and Xiaomi's libxos send it.
+ * Speed was the same as with OWL's plain data frames. */
+bool awdl_tx_qos = true;
+
 int ieee80211_init_awdl_data_hdr(uint8_t *buf, const struct ether_addr *src, const struct ether_addr *dst,
                                  struct ieee80211_state *state) {
-	return ieee80211_init_awdl_hdr(buf, src, dst, state, IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA);
+	if (!awdl_tx_qos)
+		return ieee80211_init_awdl_hdr(buf, src, dst, state, IEEE80211_FTYPE_DATA | IEEE80211_STYPE_DATA);
+	int len = ieee80211_init_awdl_hdr(buf, src, dst, state, IEEE80211_FTYPE_DATA | IEEE80211_STYPE_QOS_DATA);
+	buf[len] = 0; /* QoS control: TID 0, normal ack */
+	buf[len + 1] = 0;
+	return len + 2;
 }
 
 int llc_init_awdl_hdr(uint8_t *buf) {
@@ -382,8 +400,10 @@ int awdl_init_full_action_frame(uint8_t *buf, struct awdl_state *state, struct i
 	ptr += awdl_init_chanseq_tlv(ptr, state);
 	ptr += awdl_init_election_params_v2_tlv(ptr, state);
 	ptr += awdl_init_service_params_tlv(ptr, state);
-	if (type == AWDL_ACTION_MIF)
+	if (type == AWDL_ACTION_MIF) {
 		ptr += awdl_init_ht_capabilities_tlv(ptr, state);
+		ptr += awdl_init_vht_capabilities_tlv(ptr, state);
+	}
 	if (type == AWDL_ACTION_MIF)
 		ptr += awdl_init_arpa_tlv(ptr, state);
 	ptr += awdl_init_data_path_state_tlv(ptr, state);

@@ -36,6 +36,7 @@ int bridge_append_tlvs(uint8_t *out, int room);
  * returns its length, 0 if there are no records. */
 int bridge_own_goodbye(uint8_t *out, int room, const struct ether_addr *self,
                        const struct ether_addr *peer);
+extern bool bridge_no_bloom;
 /* Service Parameters TLV value (11 bytes at most); returns its length. */
 int bridge_service_params(uint8_t *out);
 /* Drops our records; true if peers saw them and must see the withdrawal. */

@@ -43,6 +43,8 @@ int awdl_init_election_params_v2_tlv(uint8_t *buf, const struct awdl_state *);
 
 int awdl_init_service_params_tlv(uint8_t *buf, const struct awdl_state *);
 
+int awdl_init_vht_capabilities_tlv(uint8_t *buf, const struct awdl_state *);
+
 /* MiAirDrop: when set, writes the Service Parameters TLV value and returns its
  * length (the platform's service bloom filter and update indicator). */
 extern int (*awdl_service_params_value)(uint8_t *value);
@@ -70,6 +72,8 @@ int ieee80211_init_awdl_hdr(uint8_t *buf, const struct ether_addr *src, const st
 
 int ieee80211_init_awdl_action_hdr(uint8_t *buf, const struct ether_addr *src, const struct ether_addr *dst,
                                    struct ieee80211_state *);
+
+extern bool awdl_tx_qos;
 
 int ieee80211_init_awdl_data_hdr(uint8_t *buf, const struct ether_addr *src, const struct ether_addr *dst,
                                  struct ieee80211_state *);

@@ -30,6 +30,7 @@
 #include "schedule.h"
 #include "station.h"
 #include "mdns_bridge.h"
+#include "hopping.h"
 
 /* Android port: frames come from io.c's raw socket instead of libpcap, and
  * the engine runs inside xos_bridge, so no frame dump file or signal handler. */
@@ -65,7 +66,7 @@ bool core_pkt_log;
 static int pkt_logged;
 
 static void log_pkt(const char *dir, const uint8_t *eth, int len) {
-	if (!core_pkt_log || pkt_logged >= 80 || len < 14 + 40 + 20)
+	if (!core_pkt_log || pkt_logged >= 160 || len < 14 + 40 + 20)
 		return;
 	if (eth[12] != 0x86 || eth[13] != 0xdd || eth[14 + 6] != 6)
 		return;
@@ -83,10 +84,19 @@ void core_pkt_log_reset(void) {
 	pkt_logged = 0;
 }
 
+static unsigned multicast_dropped;
+static unsigned rx_errors[16]; /* by result + 8 of awdl_rx (enum RX_RESULT) */
+static uint64_t next_since; /* when state->next was read from the host */
+static unsigned next_tries;
+
 static int poll_host_device(struct daemon_state *state) {
 	struct buf *buf = NULL;
 	int result = 0;
-	while (!state->next && !circular_buf_full(state->tx_queue_multicast)) {
+	/* Unicast must not wait for multicast: AWDL sends multicast only in some
+	 * slots, and at start Android's mDNS and IPv6 bursts can fill the queue
+	 * for seconds, which would hold back e.g. the AirDrop server's TLS reply.
+	 * A full queue drops its oldest frame instead (mDNS repeats itself). */
+	while (!state->next) {
 		buf = buf_new_owned(ETHER_MAX_LEN);
 		int len = buf_len(buf);
 		if (host_recv(&state->io, (uint8_t *) buf_data(buf), &len) < 0) {
@@ -99,10 +109,18 @@ static int poll_host_device(struct daemon_state *state) {
 			is_multicast = dst.ether_addr_octet[0] & 0x01;
 			if (is_multicast) {
 				bridge_host_packet(buf_data(buf), buf_len(buf));
+				if (circular_buf_full(state->tx_queue_multicast)) {
+					void *oldest;
+					circular_buf_get(state->tx_queue_multicast, &oldest, 0);
+					buf_free(oldest);
+					multicast_dropped++;
+				}
 				circular_buf_put(state->tx_queue_multicast, buf);
 				result |= POLL_NEW_MULTICAST;
 			} else { /* unicast */
 				log_pkt("tx", buf_data(buf), buf_len(buf));
+				next_since = clock_time_us();
+				next_tries = 0;
 				state->next = buf;
 				result |= POLL_NEW_UNICAST;
 			}
@@ -127,20 +145,148 @@ void host_device_ready(struct ev_loop *loop, ev_io *handle, int revents) {
 		awdl_send_unicast(loop, &state->ev_state.tx_timer, 0);
 }
 
+/*
+ * A-MSDU remainders. The Wonder firmware delivers a received A-MSDU (macOS
+ * bundles up to four TCP segments into one) without its first part: what
+ * arrives is a buffer that starts inside the first subframe, 8 bytes before
+ * the end of its TCP header (the timestamp option), followed by that
+ * segment's payload and the remaining subframes, complete. Before, the
+ * driver dropped these as malformed, so most of what a Mac sent was lost and
+ * its TCP crawled. The complete subframes are delivered as they are; the
+ * first segment is rebuilt from the second one's headers when its length is
+ * certain, otherwise left to TCP retransmission.
+ */
+static const uint8_t awdl_llc[8] = {0xaa, 0xaa, 0x03, 0x00, 0x17, 0xf2, 0x08, 0x00};
+static struct {
+	unsigned pieces, subframes, rebuilt, skipped;
+} piece_stats;
+
+static uint16_t csum_add(uint32_t sum, const uint8_t *p, int len) {
+	for (int i = 0; i + 1 < len; i += 2)
+		sum += p[i] << 8 | p[i + 1];
+	if (len & 1)
+		sum += p[len - 1] << 8;
+	while (sum >> 16)
+		sum = (sum & 0xffff) + (sum >> 16);
+	return sum;
+}
+
+static void deliver(struct daemon_state *state, const uint8_t *subframes, int len) {
+	struct buf *data_arr[AWDL_RX_MAX_SUBFRAMES];
+	struct buf **data = &data_arr[0];
+	const struct buf *frame = buf_new_const(subframes, len);
+	awdl_rx_data_amsdu(frame, &data, NULL, NULL, &state->awdl_state);
+	buf_free(frame);
+	for (struct buf **d = &data_arr[0]; d < data; d++) {
+		host_send(&state->io, buf_data(*d), buf_len(*d));
+		buf_free(*d);
+		piece_stats.subframes++;
+	}
+}
+
+/* Subframe 1 rebuilt as an A-MSDU subframe: header of subframe 2 (at s2)
+ * with its own length, sequence number and TCP timestamps. */
+static void rebuild_first(struct daemon_state *state, const uint8_t *body, int plen1, const uint8_t *s2) {
+	/* s2: DA SA len | LLC 8 | AWDL 8 | IPv6 40 | TCP */
+	const uint8_t *ip2 = s2 + 14 + 16, *tcp2 = ip2 + 40;
+	uint32_t ts1 = (uint32_t) body[0] << 24 | body[1] << 16 | body[2] << 8 | body[3];
+	uint32_t ts2 = (uint32_t) tcp2[24] << 24 | tcp2[25] << 16 | tcp2[26] << 8 | tcp2[27];
+	if (ip2[0] >> 4 != 6 || ip2[6] != 6 || (tcp2[12] >> 4) != 8 || memcmp(tcp2 + 20, "\x01\x01\x08\x0a", 4) ||
+	    ts2 - ts1 > 100000) { /* the 8 bytes must be this flow's TCP timestamps */
+		piece_stats.skipped++;
+		return;
+	}
+	static uint8_t f[14 + 16 + 40 + 32 + 2048];
+	if (plen1 > 2048) {
+		piece_stats.skipped++;
+		return;
+	}
+	uint16_t sub_len = 16 + 40 + 32 + plen1;
+	memcpy(f, s2, 12);
+	f[12] = sub_len >> 8;
+	f[13] = sub_len;
+	memcpy(f + 14, s2 + 14, 16); /* LLC + AWDL data header */
+	uint8_t *ip = f + 30, *tcp = ip + 40;
+	memcpy(ip, ip2, 40);
+	ip[4] = (32 + plen1) >> 8;
+	ip[5] = 32 + plen1;
+	memcpy(tcp, tcp2, 32);
+	uint32_t seq = (uint32_t) tcp2[4] << 24 | tcp2[5] << 16 | tcp2[6] << 8 | tcp2[7];
+	seq -= plen1;
+	tcp[4] = seq >> 24;
+	tcp[5] = seq >> 16;
+	tcp[6] = seq >> 8;
+	tcp[7] = seq;
+	memcpy(tcp + 24, body, 8); /* TSval, TSecr */
+	memcpy(tcp + 32, body + 8, plen1);
+	tcp[16] = tcp[17] = 0;
+	uint8_t pseudo[8] = {0, 0, (32 + plen1) >> 8, (32 + plen1) & 0xff, 0, 0, 0, 6};
+	uint32_t sum = csum_add(0, ip + 8, 32);
+	sum = csum_add(sum, pseudo, 8);
+	sum = csum_add(sum, tcp, 32 + plen1);
+	uint16_t c = ~sum;
+	tcp[16] = c >> 8;
+	tcp[17] = c;
+	deliver(state, f, 14 + sub_len);
+	piece_stats.rebuilt++;
+}
+
+static bool rx_piece(struct daemon_state *state, const uint8_t *buf, int len) {
+	if (len < 8)
+		return false;
+	int rl = buf[2] | buf[3] << 8;
+	if (len < rl + 24)
+		return false;
+	const uint8_t *body = buf + rl;
+	int blen = len - rl;
+	uint16_t fc = body[0] | body[1] << 8;
+	int type = (fc >> 2) & 3;
+	if (!((fc & 3) || type == 1 || type == 3))
+		return false;
+	piece_stats.pieces++;
+	/* first complete subframe: DA = us, then LLC/SNAP of AWDL 14 bytes on */
+	const uint8_t *self = (const uint8_t *) &state->awdl_state.self_address;
+	int o;
+	for (o = 8; o + 30 + 72 <= blen; o++)
+		if (!memcmp(body + o, self, 6) && !memcmp(body + o + 14, awdl_llc, 8))
+			break;
+	if (o + 30 + 72 > blen) {
+		piece_stats.skipped++;
+		return true; /* a lone first subframe: no header to rebuild it from */
+	}
+	/* Segment 1 payload is body[8, o) minus padding. Its subframe is
+	 * 102 + plen1 bytes padded to 4, so the padding is ambiguous unless the
+	 * second segment has the same length (full-size segments). */
+	const uint8_t *s2 = body + o;
+	int ip_plen2 = s2[30 + 4] << 8 | s2[30 + 5];
+	int plen2 = ip_plen2 - 32;
+	int x = o - 8;
+	if (plen2 > 0 && x - plen2 >= 0 && x - plen2 <= 3 && ((102 + plen2 + (x - plen2)) % 4) == 0)
+		rebuild_first(state, body, plen2, s2);
+	else
+		piece_stats.skipped++;
+	deliver(state, s2, blen - o);
+	return true;
+}
+
 void awdl_receive_frame(struct daemon_state *state, const uint8_t *buf, int len) {
-#define MAX_NUM_AMPDU 16 /* TODO lookup this constant from the standard */
 	int result;
+	if (rx_piece(state, buf, len))
+		return;
 	const struct buf *frame = buf_new_const(buf, len);
-	struct buf *data_arr[MAX_NUM_AMPDU];
+	struct buf *data_arr[AWDL_RX_MAX_SUBFRAMES];
 	struct buf **data = &data_arr[0];
 	result = awdl_rx(frame, &data, &state->awdl_state);
-	if (result == RX_OK) {
-		for (struct buf **data_start = &data_arr[0]; data_start < data; data_start++) {
-			log_pkt("rx", buf_data(*data_start), buf_len(*data_start));
-			host_send(&state->io, buf_data(*data_start), buf_len(*data_start));
-			buf_free(*data_start);
-		}
-	} else if (result < RX_OK) {
+	/* Frames decoded before an error (e.g. a broken A-MSDU subframe) are
+	 * still delivered, and always freed. */
+	for (struct buf **data_start = &data_arr[0]; data_start < data; data_start++) {
+		log_pkt("rx", buf_data(*data_start), buf_len(*data_start));
+		host_send(&state->io, buf_data(*data_start), buf_len(*data_start));
+		buf_free(*data_start);
+	}
+	if (result != RX_OK && result + 8 >= 0 && result + 8 < 16)
+		rx_errors[result + 8]++;
+	if (result < RX_OK) {
 		log_debug("unhandled frame (%d)", result);
 		state->awdl_state.stats.rx_unknown++;
 	}
@@ -241,7 +387,13 @@ void awdl_send_unicast(struct ev_loop *loop, ev_timer *timer, int revents) {
 			state->next = NULL;
 		} else {
 			in = awdl_can_send_unicast_in(awdl_state, peer, now, AWDL_UNICAST_GUARD_TU);
+			next_tries++;
 			if (in == 0) { /* send now */
+				if (core_pkt_log && pkt_logged < 160) {
+					pkt_logged++;
+					log_info("pkt sent after %llu ms, %u tries", (unsigned long long) (now - next_since) / 1000,
+					         next_tries);
+				}
 				awdl_send_data(state->next, &state->io, &state->awdl_state, &state->ieee80211_state);
 				buf_free(state->next);
 				state->next = NULL;
@@ -418,6 +570,8 @@ void awdl_switch_channel(struct ev_loop *loop, ev_timer *timer, int revents) {
 		awdl_state->channel.current = chan_new;
 	}
 
+	hopping_tick(awdl_state, now);
+
 	next_aw = awdl_sync_next_aw_us(now, &awdl_state->sync);
 
 	ev_timer_rearm(loop, timer, usec_to_sec(next_aw));
@@ -522,6 +676,18 @@ void awdl_print_stats(struct daemon_state *state) {
 	         stats->tx_action, stats->tx_data, stats->tx_data_unicast, stats->tx_data_multicast);
 	log_info(" RX action %llu, data %llu, unknown %llu",
 	         stats->rx_action, stats->rx_data, stats->rx_unknown);
+	log_info(" host multicast dropped (queue full) %u", multicast_dropped);
+	multicast_dropped = 0;
+	char errs[160];
+	int n = 0;
+	for (unsigned i = 0; i < sizeof(rx_errors) / sizeof(rx_errors[0]); i++)
+		if (rx_errors[i])
+			n += snprintf(errs + n, sizeof(errs) - n, " %d:%u", (int) i - 8, rx_errors[i]);
+	errs[n] = '\0';
+	log_info(" A-MSDU remainders %u: subframes %u, first rebuilt %u, skipped %u", piece_stats.pieces,
+	         piece_stats.subframes, piece_stats.rebuilt, piece_stats.skipped);
+	log_info(" RX not delivered, by result:%s", n ? errs : " none");
+	memset(rx_errors, 0, sizeof(rx_errors));
 }
 
 int awdl_init(struct daemon_state *state, const char *wlan, const char *host, struct awdl_chan chan, const char *dump) {
