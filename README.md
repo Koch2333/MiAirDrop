@@ -83,7 +83,9 @@ Signing: `lsposed/keystore.properties` (see `keystore.properties.example`), or t
 
 ## Disclaimer
 
-This project is not affiliated with Xiaomi, Samsung or Apple. The code is written independently from an
-analysis of how the stock implementation behaves and contains no Xiaomi source code or binaries. The
-only proprietary files it needs at runtime are WLAN firmware files from stock Xiaomi and Samsung firmware
-(see [blobs/README.md](blobs/README.md)).
+This project is not affiliated with or endorsed by Xiaomi, Google, Samsung or Apple. Apart from the
+open-source components credited above, the code is written independently from an analysis of how the stock
+implementation behaves and contains no Xiaomi source code or binaries. The only proprietary files it needs at
+runtime are WLAN firmware files from stock Xiaomi and Samsung firmware (see [blobs/README.md](blobs/README.md)).
+AirDrop, iPhone, iPad and Mac are trademarks of Apple Inc.; Android is a trademark of Google LLC; other names
+are trademarks of their respective owners.
