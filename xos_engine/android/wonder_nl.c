@@ -317,6 +317,20 @@ int wnl_set_fixed_tx_rate(int ifindex, uint32_t preamble, uint16_t bandwidth, ui
 	return vendor_send(&m, "SET_FIXED_TX_RATE");
 }
 
+/* Rate-adaptation ceiling (vendor SET_TX_RATE_TEST): the firmware chooses the
+ * rate up to these limits instead of using one fixed rate. */
+int wnl_set_tx_rate_mask(int ifindex, uint32_t preamble, uint16_t bandwidth, uint8_t nss, uint8_t mcs) {
+	struct msg m;
+	vendor_start(&m, ifindex, WONDER_VEN_SUBCMD_SET_TX_RATE_TEST);
+	struct nlattr *data = attr_put(&m, NL80211_ATTR_VENDOR_DATA, NULL, 0);
+	attr_u32(&m, WONDER_VEN_ATTR_TX_RATE_TEST_PREAMBLE, preamble);
+	attr_put(&m, WONDER_VEN_ATTR_TX_RATE_TEST_BW, &bandwidth, 2);
+	attr_put(&m, WONDER_VEN_ATTR_TX_RATE_TEST_NSS, &nss, 1);
+	attr_put(&m, WONDER_VEN_ATTR_TX_RATE_TEST_MCS, &mcs, 1);
+	nest_end(&m, data);
+	return vendor_send(&m, "SET_TX_RATE_TEST");
+}
+
 int wnl_set_feature(int ifindex, uint32_t feature, bool enable) {
 	struct msg m;
 	uint8_t on = enable;

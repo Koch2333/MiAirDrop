@@ -80,4 +80,6 @@ int ieee80211_init_awdl_data_hdr(uint8_t *buf, const struct ether_addr *src, con
 
 int llc_init_awdl_hdr(uint8_t *buf);
 
+int ieee80211_add_fcs(const uint8_t *start, uint8_t *end);
+
 #endif /* AWDL_TX_H_ */

@@ -416,6 +416,115 @@ void awdl_send_mif(struct ev_loop *loop, ev_timer *timer, int revents) {
 	ev_timer_rearm(loop, timer, usec_to_sec(next_aw + ieee80211_tu_to_usec(eaw_len / 2)));
 }
 
+/*
+ * TX A-MSDU: when the next unicast frame can go out and more frames for the
+ * same peer are already queued on the host interface, they are sent as one
+ * A-MSDU (as macOS does towards us). Every injected frame costs a preamble,
+ * contention and an ACK; without aggregation the phone sent about 3 MB/s.
+ * Frames for another destination, or that do not fit, become the next frame.
+ * core_tx_amsdu is the A-MSDU size limit in bytes (subframes incl. headers and
+ * padding), 0 to disable: debug.miairdrop.xos_amsdu, default 11000; each
+ * peer's own limit (station_max_amsdu) applies below it.
+ */
+int core_tx_amsdu = 11000;
+static unsigned tx_amsdu_frames, tx_amsdu_msdus;
+
+#define AMSDU_MAX_SUBFRAMES 8
+#define AMSDU_MIN_FRAME 512
+
+static int amsdu_subframe_len(int eth_len) {
+	return 14 + 8 + 8 + (eth_len - ETHER_LENGTH); /* DA SA len | LLC | AWDL data | payload */
+}
+
+static void send_amsdu(struct daemon_state *state, struct buf **frames, int n) {
+	static uint8_t out[65535];
+	struct awdl_state *awdl_state = &state->awdl_state;
+	struct ieee80211_state *ieee = &state->ieee80211_state;
+	struct ether_addr src, dst;
+	read_ether_addr(frames[0], ETHER_DST_OFFSET, &dst);
+	read_ether_addr(frames[0], ETHER_SRC_OFFSET, &src);
+	uint8_t *ptr = out;
+	ptr += ieee80211_init_radiotap_header(ptr);
+	int hl = ieee80211_init_awdl_data_hdr(ptr, &src, &dst, ieee);
+	ptr[hl - 2] |= 0x80; /* QoS control: A-MSDU present */
+	ptr += hl;
+	for (int i = 0; i < n; i++) {
+		const uint8_t *eth = buf_data(frames[i]);
+		int plen = buf_len(frames[i]) - ETHER_LENGTH;
+		uint16_t sublen = 8 + 8 + plen;
+		uint16_t ethertype = eth[12] << 8 | eth[13];
+		memcpy(ptr, eth, 12); /* DA, SA of this subframe */
+		ptr[12] = sublen >> 8;
+		ptr[13] = sublen;
+		ptr += 14;
+		ptr += llc_init_awdl_hdr(ptr);
+		int dl = awdl_init_data(ptr, awdl_state);
+		ptr[6] = ethertype >> 8;
+		ptr[7] = ethertype;
+		ptr += dl;
+		memcpy(ptr, eth + ETHER_LENGTH, plen);
+		ptr += plen;
+		if (i + 1 < n) { /* every subframe but the last is padded to 4 bytes */
+			int pad = (4 - (14 + sublen) % 4) % 4;
+			memset(ptr, 0, pad);
+			ptr += pad;
+		}
+	}
+	if (ieee->fcs)
+		ptr += ieee80211_add_fcs(out, ptr);
+	awdl_state->stats.tx_data += n;
+	wlan_send(&state->io, out, ptr - out);
+	tx_amsdu_frames++;
+	tx_amsdu_msdus += n;
+}
+
+/* Collect queued unicast frames for the same destination after state->next.
+ * Returns the number of frames in batch; *rest is a frame to send next. */
+static int collect_batch(struct daemon_state *state, struct buf **batch, struct buf **rest) {
+	int n = 1, size = amsdu_subframe_len(buf_len(state->next));
+	batch[0] = state->next;
+	*rest = NULL;
+	/* Small frames (TCP ACKs while receiving) go out one by one: bundling
+	 * them slowed transfers from a Mac by a fifth (7.3-7.6 vs 9.2 MB/s). */
+	if (core_tx_amsdu <= 0 || buf_len(state->next) < AMSDU_MIN_FRAME)
+		return 1;
+	const uint8_t *dst0 = buf_data(state->next);
+	int limit = station_max_amsdu((const struct ether_addr *) dst0);
+	if (limit > core_tx_amsdu)
+		limit = core_tx_amsdu;
+	while (n < AMSDU_MAX_SUBFRAMES) {
+		struct buf *buf = buf_new_owned(ETHER_MAX_LEN);
+		int len = buf_len(buf);
+		if (host_recv(&state->io, (uint8_t *) buf_data(buf), &len) < 0) {
+			buf_free(buf);
+			break;
+		}
+		buf_take(buf, buf_len(buf) - len);
+		const uint8_t *eth = buf_data(buf);
+		if (eth[0] & 0x01) { /* multicast: to its own queue */
+			bridge_host_packet(buf_data(buf), buf_len(buf));
+			if (circular_buf_full(state->tx_queue_multicast)) {
+				void *oldest;
+				circular_buf_get(state->tx_queue_multicast, &oldest, 0);
+				buf_free(oldest);
+				multicast_dropped++;
+			}
+			circular_buf_put(state->tx_queue_multicast, buf);
+			continue;
+		}
+		log_pkt("tx", eth, buf_len(buf));
+		int sub = amsdu_subframe_len(len);
+		int padded = (size + 3) & ~3;
+		if (memcmp(eth, dst0, 6) || len < AMSDU_MIN_FRAME || padded + sub > limit) {
+			*rest = buf;
+			break;
+		}
+		size = padded + sub;
+		batch[n++] = buf;
+	}
+	return n;
+}
+
 void awdl_send_unicast(struct ev_loop *loop, ev_timer *timer, int revents) {
 	(void) revents;
 	struct daemon_state *state = timer->data;
@@ -445,9 +554,19 @@ void awdl_send_unicast(struct ev_loop *loop, ev_timer *timer, int revents) {
 					log_info("pkt sent after %llu ms, %u tries", (unsigned long long) (now - next_since) / 1000,
 					         next_tries);
 				}
-				awdl_send_data(state->next, &state->io, &state->awdl_state, &state->ieee80211_state);
-				buf_free(state->next);
-				state->next = NULL;
+				struct buf *batch[AMSDU_MAX_SUBFRAMES], *rest;
+				int n = collect_batch(state, batch, &rest);
+				if (n > 1)
+					send_amsdu(state, batch, n);
+				else
+					awdl_send_data(state->next, &state->io, &state->awdl_state, &state->ieee80211_state);
+				for (int i = 0; i < n; i++)
+					buf_free(batch[i]);
+				state->next = rest;
+				if (rest) {
+					next_since = clock_time_us();
+					next_tries = 0;
+				}
 				state->awdl_state.stats.tx_data_unicast++;
 			} else { /* try later */
 				if (in < 0) /* we are at the end of slot but within guard */
@@ -735,6 +854,8 @@ void awdl_print_stats(struct daemon_state *state) {
 		if (rx_errors[i])
 			n += snprintf(errs + n, sizeof(errs) - n, " %d:%u", (int) i - 8, rx_errors[i]);
 	errs[n] = '\0';
+	log_info(" TX A-MSDU frames %u carrying %u MSDUs (limit %d bytes)", tx_amsdu_frames, tx_amsdu_msdus,
+	         core_tx_amsdu);
 	log_info(" A-MSDU remainders %u: subframes %u, first rebuilt %u, skipped %u", piece_stats.pieces,
 	         piece_stats.subframes, piece_stats.rebuilt, piece_stats.skipped);
 	log_info(" RX not delivered, by result:%s", n ? errs : " none");

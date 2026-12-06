@@ -24,4 +24,7 @@ void station_clear(void);
  * peers up asynchronously and drops frames to a peer that is not set up yet. */
 bool station_settled(long delay_ms);
 
+/* Largest A-MSDU in bytes the peer accepts (from its HT/VHT capabilities). */
+int station_max_amsdu(const struct ether_addr *addr);
+
 #endif

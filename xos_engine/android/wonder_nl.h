@@ -27,6 +27,7 @@ int wnl_set_regulatory(int ifindex, const char *country);
 int wnl_get_if_mac_addr(int ifindex, struct ether_addr *addr);
 int wnl_set_frequency(int ifindex, uint32_t freq_mhz, uint16_t bandwidth);
 int wnl_set_bssid_filter(int ifindex, const struct ether_addr *bssid, bool enabled);
+int wnl_set_tx_rate_mask(int ifindex, uint32_t preamble, uint16_t bandwidth, uint8_t nss, uint8_t mcs);
 int wnl_set_fixed_tx_rate(int ifindex, uint32_t preamble, uint16_t bandwidth, uint32_t gi,
                           uint8_t nss, uint8_t mcs);
 

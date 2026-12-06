@@ -33,7 +33,11 @@
 int io_wlan_channel = 149;
 /* Starting VHT MCS (2 streams, 80 MHz) for injected frames, as the stock
  * library sets it (debug.miairdrop.xos_mcs); hardware rate adaptation is on. */
-int io_tx_mcs = 3;
+int io_tx_mcs = -1; /* < 0: firmware rate adaptation up to VHT MCS 9 */
+/* Research: preamble (2 VHT, 3 HE) and guard interval (1 0.4 us, 2 0.8 us) of
+ * the fixed rate: debug.miairdrop.xos_preamble / xos_gi. */
+int io_tx_preamble = WONDER_VEN_ATTR_FIXED_TX_RATE_PREAMBLE_VHT;
+int io_tx_gi = WONDER_VEN_ATTR_FIXED_TX_RATE_GI_0_8_US;
 
 static int channel_freq(int channel) {
 	return channel <= 14 ? 2407 + 5 * channel : 5000 + 5 * channel;
@@ -68,9 +72,15 @@ static int configure_wonder(struct io_state *state, const struct ether_addr *bss
 	if (err < 0)
 		return err;
 	/* Discovery works without it; the stock library also continues. */
-	if (band_5g && wnl_set_fixed_tx_rate(state->wlan_ifindex, WONDER_VEN_ATTR_FIXED_TX_RATE_PREAMBLE_VHT,
-	                                     WONDER_VEN_ATTR_FIXED_TX_RATE_BW_80,
-	                                     WONDER_VEN_ATTR_FIXED_TX_RATE_GI_0_8_US, 2, io_tx_mcs) < 0)
+	if (band_5g && io_tx_mcs < 0) {
+		/* Firmware rate adaptation up to VHT MCS 9, as for any Wi-Fi peer: a
+		 * fixed rate either wastes airtime close by or fails at a distance.
+		 * The driver needs a rate or a mask before the interface is up. */
+		if (wnl_set_tx_rate_mask(state->wlan_ifindex, WONDER_VEN_ATTR_FIXED_TX_RATE_PREAMBLE_VHT,
+		                         WONDER_VEN_ATTR_FIXED_TX_RATE_BW_80, 2, 9) < 0)
+			log_warn("tx rate mask refused");
+	} else if (band_5g && wnl_set_fixed_tx_rate(state->wlan_ifindex, io_tx_preamble,
+	                                     WONDER_VEN_ATTR_FIXED_TX_RATE_BW_80, io_tx_gi, 2, io_tx_mcs) < 0)
 		log_warn("continuing without fixed tx rate");
 	/* Aggregation and rate adaptation, as the stock library applies them at
 	 * every start: A-MPDU on, A-MSDU off, hardware rate adaptation on, channel
@@ -201,6 +211,12 @@ int io_state_init(struct io_state *state, const char *wlan, const char *host, co
 	if (err < 0)
 		goto fail;
 	err = set_if_flags(wlan, IFF_UP);
+	/* The driver applied its own rate-mask ceiling (MCS 7) when the
+	 * interface came up; send ours again now that it is up. */
+	if (!err && io_tx_mcs < 0 && io_wlan_channel > 14 &&
+	    wnl_set_tx_rate_mask(state->wlan_ifindex, WONDER_VEN_ATTR_FIXED_TX_RATE_PREAMBLE_VHT,
+	                         WONDER_VEN_ATTR_FIXED_TX_RATE_BW_80, 2, 9) < 0)
+		log_warn("tx rate mask refused after interface up");
 	if (err < 0) {
 		log_error("cannot bring up %s (%d)", wlan, err);
 		goto fail;

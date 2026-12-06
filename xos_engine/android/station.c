@@ -185,3 +185,18 @@ void station_clear(void) {
 		if (stations[i].used)
 			station_peer_removed(&stations[i].info.addr);
 }
+
+/* Largest A-MSDU a peer accepts, from its advertised capabilities: VHT
+ * Max MPDU (3895, 7991, 11454 bytes, less MAC header and FCS) or else the HT
+ * maximum A-MSDU (3839 or 7935); 3839 when nothing is known. */
+int station_max_amsdu(const struct ether_addr *addr) {
+	static const int vht_mpdu[] = {3895, 7991, 11454, 3895};
+	struct station *s = lookup(addr, false);
+	if (!s)
+		return 3839;
+	if (s->info.cap & CAP_VHT)
+		return vht_mpdu[s->info.vht[0] & 3] - 34;
+	if (s->info.cap & CAP_HT)
+		return (s->info.ht[1] & 0x08) ? 7935 : 3839;
+	return 3839;
+}
